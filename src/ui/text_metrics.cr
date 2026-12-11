@@ -29,6 +29,40 @@ module Crune
       end
     end
 
+    # Slack for Yoga's pixel-grid rounding, so text measured into a frame of
+    # width W re-wraps identically when painted into that frame.
+    WRAP_TOLERANCE = 0.75
+
+    # Greedy word wrap to `max_width` logical pixels. Existing newlines are kept
+    # and words wider than a line are broken between characters.
+    def self.wrap(text : String, style : Style, max_width : Float64) : String
+      return text if max_width <= 0.0 || text.empty?
+
+      limit = max_width + WRAP_TOLERANCE
+      String.build do |io|
+        text.split('\n').each_with_index do |paragraph, paragraph_index|
+          io << '\n' if paragraph_index > 0
+          line = ""
+          paragraph.split(' ').each do |word|
+            candidate = line.empty? ? word : "#{line} #{word}"
+            if line.empty? || width(candidate, style) <= limit
+              line = candidate
+            else
+              io << line << '\n'
+              line = word
+            end
+
+            while line.size > 1 && width(line, style) > limit
+              cut = (1...line.size).reverse_each.find { |count| width(line[0, count], style) <= limit } || 1
+              io << line[0, cut] << '\n'
+              line = line[cut..]
+            end
+          end
+          io << line
+        end
+      end
+    end
+
     def self.line_height(style : Style) : Float64
       if font = font_for(style)
         font.line_height(pixel_size(style))

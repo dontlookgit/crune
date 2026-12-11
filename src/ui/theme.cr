@@ -24,6 +24,12 @@ module Crune
     )
     end
 
+    # Corner radius for compact controls (buttons, inputs): two thirds of the
+    # container radius.
+    def control_radius : Float64
+      (radius * 2.0 / 3.0).round
+    end
+
     def self.dark : self
       new(
         background: Color.from_hex("#0B0F17"),

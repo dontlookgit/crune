@@ -24,6 +24,14 @@ module Crune
     end
   end
 
+  # The primary pointer button is held down over a node. A nil node ID releases
+  # every pressed node. A completed press-and-release is reported as `Click`.
+  class Press < Event
+    def initialize(node_id : String? = nil)
+      super(node_id)
+    end
+  end
+
   # A key press. If `node_id` is omitted, the currently focused node receives it.
   class KeyPress < Event
     getter key : String
@@ -49,6 +57,15 @@ module Crune
     getter text : String
 
     def initialize(@text : String, node_id : String? = nil)
+      super(node_id)
+    end
+  end
+
+  # Replace a TextInput's whole value. Used by `App#fill` and agent flows.
+  class ReplaceText < Event
+    getter text : String
+
+    def initialize(@text : String, node_id : String)
       super(node_id)
     end
   end

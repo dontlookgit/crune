@@ -27,7 +27,7 @@ module Crune
   # staging buffer; the windowed path presents the surface texture directly.
   class WgpuRenderer < Renderer
     FORMAT            = LibWGPU::TextureFormat::RGBA8Unorm
-    VERTEX_BYTES      = 6 * sizeof(Float32)
+    VERTEX_BYTES      = 12 * sizeof(Float32)
     STAGING_ALIGNMENT = 256
 
     WGSL = <<-WGSL
@@ -41,11 +41,15 @@ module Crune
       struct VertexInput {
         @location(0) position: vec2<f32>,
         @location(1) color: vec4<f32>,
+        @location(2) rect: vec4<f32>,
+        @location(3) shape: vec2<f32>,
       };
 
       struct VertexOutput {
         @builtin(position) position: vec4<f32>,
         @location(0) color: vec4<f32>,
+        @location(1) rect: vec4<f32>,
+        @location(2) shape: vec2<f32>,
       };
 
       @vertex
@@ -59,17 +63,35 @@ module Crune
         var output: VertexOutput;
         output.position = vec4<f32>(ndc, 0.0, 1.0);
         output.color = input.color;
+        output.rect = input.rect;
+        output.shape = input.shape;
         return output;
       }
 
+      // shape.x = corner radius, shape.y = stroke width (0 = filled). Plain
+      // quads skip the distance field so they stay pixel-exact. Matches
+      // Crune::Quad#coverage in the software renderer.
       @fragment
       fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-        return input.color;
+        if (input.shape.x <= 0.0 && input.shape.y <= 0.0) {
+          return input.color;
+        }
+        let half_size = input.rect.zw * 0.5;
+        let center = input.rect.xy + half_size;
+        let radius = clamp(input.shape.x, 0.0, min(half_size.x, half_size.y));
+        let q = abs(input.position.xy - center) - (half_size - vec2<f32>(radius, radius));
+        let distance = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - radius;
+        var coverage = clamp(0.5 - distance, 0.0, 1.0);
+        if (input.shape.y > 0.0) {
+          coverage = coverage * clamp(distance + input.shape.y + 0.5, 0.0, 1.0);
+        }
+        return vec4<f32>(input.color.rgb, input.color.a * coverage);
       }
       WGSL
 
-    # Interleaved position.xy + color.rgba vertex. All fields are Float32 so the
-    # Crystal struct can be uploaded directly.
+    # Interleaved position.xy + color.rgba + quad rect.xywh + shape
+    # (radius, stroke) vertex. All fields are Float32 so the Crystal struct can
+    # be uploaded directly.
     struct GpuVertex
       getter x : Float32
       getter y : Float32
@@ -77,8 +99,14 @@ module Crune
       getter g : Float32
       getter b : Float32
       getter a : Float32
+      getter rect_x : Float32
+      getter rect_y : Float32
+      getter rect_w : Float32
+      getter rect_h : Float32
+      getter radius : Float32
+      getter stroke : Float32
 
-      def initialize(@x, @y, @r, @g, @b, @a)
+      def initialize(@x, @y, @r, @g, @b, @a, @rect_x, @rect_y, @rect_w, @rect_h, @radius, @stroke)
       end
     end
 
@@ -350,6 +378,16 @@ module Crune
             offset: (2 * sizeof(Float32)).to_u64,
             shader_location: 1_u32,
           ),
+          WGPU::VertexAttribute.new(
+            format: LibWGPU::VertexFormat::Float32x4,
+            offset: (6 * sizeof(Float32)).to_u64,
+            shader_location: 2_u32,
+          ),
+          WGPU::VertexAttribute.new(
+            format: LibWGPU::VertexFormat::Float32x2,
+            offset: (10 * sizeof(Float32)).to_u64,
+            shader_location: 3_u32,
+          ),
         ],
       )
       pipeline = device.create_render_pipeline(
@@ -482,13 +520,14 @@ module Crune
         g = color_component(quad.color.g, linearize)
         b = color_component(quad.color.b, linearize)
         a = (quad.color.a / 255.0).to_f32
+        w = quad.rect.width.to_f32
+        h = quad.rect.height.to_f32
+        radius = quad.radius.to_f32
+        stroke = quad.stroke.to_f32
 
-        vertices << GpuVertex.new(x0, y0, r, g, b, a)
-        vertices << GpuVertex.new(x1, y0, r, g, b, a)
-        vertices << GpuVertex.new(x1, y1, r, g, b, a)
-        vertices << GpuVertex.new(x0, y0, r, g, b, a)
-        vertices << GpuVertex.new(x1, y1, r, g, b, a)
-        vertices << GpuVertex.new(x0, y1, r, g, b, a)
+        {% for corner in [{"x0", "y0"}, {"x1", "y0"}, {"x1", "y1"}, {"x0", "y0"}, {"x1", "y1"}, {"x0", "y1"}] %}
+          vertices << GpuVertex.new({{corner[0].id}}, {{corner[1].id}}, r, g, b, a, x0, y0, w, h, radius, stroke)
+        {% end %}
 
         if !ranges.empty? && ranges.last.clip == quad.clip
           previous = ranges.pop

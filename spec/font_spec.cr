@@ -76,14 +76,17 @@ describe Crune::Font do
     alphas.any? { |alpha| alpha > 0_u8 && alpha < 255_u8 }.should be_true
   end
 
-  it "applies FreeType kerning when the font has a legacy kern table" do
-    path = FontSpecSupport.kern_font_path
-    pending "no system font with a legacy kern table available" unless path
-    font = Crune::Font.new("kern-test", path.not_nil!)
-    av = font.measure_width("AV", 64)
-    independent = font.measure_width("A", 64) + font.measure_width("V", 64)
+  # `pending` cannot be called inside `it`, so choose the example at load time.
+  if kern_path = FontSpecSupport.kern_font_path
+    it "applies FreeType kerning when the font has a legacy kern table" do
+      font = Crune::Font.new("kern-test", kern_path)
+      av = font.measure_width("AV", 64)
+      independent = font.measure_width("A", 64) + font.measure_width("V", 64)
 
-    av.should_not eq(independent)
+      av.should_not eq(independent)
+    end
+  else
+    pending "applies FreeType kerning (no system font with a legacy kern table)"
   end
 
   it "clamps invalid pixel sizes to one" do

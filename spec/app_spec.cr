@@ -153,4 +153,37 @@ describe Crune::App do
     app.viewport.width.should eq(500.0)
     app.node("root").frame.should eq(Crune::Rect.new(0.0, 0.0, 500.0, 300.0))
   end
+
+  it "applies queued pointer presses on tick and releases them" do
+    app, count = counter_app
+    button = app.node("increment")
+
+    app.events.enqueue(Crune::Press.new("increment"))
+    button.state.pressed.should be_false
+    app.tick
+    button.state.pressed.should be_true
+    app.tree_snapshot.root.children[1].state.pressed.should be_true
+
+    app.events.enqueue(Crune::Press.new)
+    app.events.enqueue(Crune::Click.new("increment"))
+    app.tick
+    button.state.pressed.should be_false
+    count.call.should eq(1)
+  end
+
+  it "maps held GLFW keys to repeated key presses except activation keys" do
+    press = Crune::GlfwWindow::PRESS
+    repeat = Crune::GlfwWindow::REPEAT
+    release = Crune::GlfwWindow::RELEASE
+
+    held_backspace = Crune::App.key_press_for(Crune::GlfwKeyEvent.new(LibGLFW::KEY_BACKSPACE, 0, repeat, 0))
+    held_backspace.try(&.key).should eq("Backspace")
+    Crune::App.key_press_for(Crune::GlfwKeyEvent.new(LibGLFW::KEY_LEFT, 0, repeat, LibGLFW::MOD_SHIFT))
+      .try(&.modifiers).should eq(["shift"])
+
+    Crune::App.key_press_for(Crune::GlfwKeyEvent.new(LibGLFW::KEY_ENTER, 0, press, 0)).try(&.key).should eq("Enter")
+    Crune::App.key_press_for(Crune::GlfwKeyEvent.new(LibGLFW::KEY_ENTER, 0, repeat, 0)).should be_nil
+    Crune::App.key_press_for(Crune::GlfwKeyEvent.new(LibGLFW::KEY_SPACE, 0, repeat, 0)).should be_nil
+    Crune::App.key_press_for(Crune::GlfwKeyEvent.new(LibGLFW::KEY_BACKSPACE, 0, release, 0)).should be_nil
+  end
 end

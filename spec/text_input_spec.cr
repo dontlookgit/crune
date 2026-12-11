@@ -186,4 +186,27 @@ describe Crune::TextInput do
     end
     non_background.should be > 0
   end
+
+  it "keeps an auto-sized input's frame stable while typing" do
+    root = Crune::Box.new(id: "root", direction: :row, background: "#000000")
+    input = Crune::TextInput.new("query", "Search", padding: 6.0)
+    root << input
+    app = Crune::App.new(root, width: 640, height: 80, renderer: Crune::SoftwareRenderer.new)
+
+    initial = input.frame
+    initial.width.should be > 0.0
+
+    app.type_text("query", "a much longer value than the sizing sample")
+    app.tick
+    input.frame.should eq(initial)
+  end
+
+  it "positions the caret inside the border and padding" do
+    app, input, _second, _button = input_app
+    app.focus("name")
+    input.value = ""
+
+    caret = input.caret_rect(1.0).not_nil!
+    caret.x.should eq(input.frame.x + input.style.padding + input.style.border_width)
+  end
 end

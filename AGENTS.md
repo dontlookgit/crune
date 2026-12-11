@@ -44,7 +44,10 @@ may take a few hundred milliseconds; they must remain in the default suite.
 ## Core invariants
 
 - A root node has no inherited clip. Every child node receives its parent's
-  frame intersected with the parent's inherited clip.
+  frame, inset by the parent's border width, intersected with the parent's
+  inherited clip.
+- Content sits at `Style#content_inset` (border + padding) from the frame edge.
+  Yoga, `FlexLayout`, `TextPainter`, both renderers, and the caret all use it.
 - A scroll view clips descendants to its own frame. Its own background may paint
   inside its parent's clip.
 - `post_layout` runs after Yoga and before clips are recomputed. `ScrollView`
@@ -56,16 +59,29 @@ may take a few hundred milliseconds; they must remain in the default suite.
 - Bitmap-fallback metrics must remain byte-for-byte compatible with the original
   5×7 path when no font is registered.
 - Headless tests must not initialize GLFW. GPU initialization is lazy.
+- Node ids are reconciliation keys. `App#rebuild!` (reactive `Crune.view`) runs
+  only from `tick`/`advance_time`/`invalidate!` paths after events are applied,
+  and calls `Node#adopt_retained_state` for every new node whose id existed
+  before. Retained state yields to the view whenever the view changes the
+  initial value it passes in.
+- `App#layout!` re-indexes the tree, raises on duplicate ids, and drops a focus
+  id that no longer exists. Queued events for missing or disabled nodes are
+  skipped.
+- `disabled` is inherited: check `effectively_disabled?`, never the flag alone.
 
 ## Widgets and rendering
 
-- Shared rasterization goes through `QuadBuilder`. If you add a visual feature,
-  implement it in both `QuadBuilder`/`WgpuRenderer` and `SoftwareRenderer`
-  unless it is explicitly GPU-only.
+- Shared rasterization goes through `QuadBuilder`. Both renderers draw its
+  quad list. Rounded and stroked shapes carry `radius`/`stroke` and are shaded
+  by the same SDF in WGSL and in `Quad#coverage`; keep the two in step.
+- Widget-specific visuals (checkbox marks, switch tracks, progress fills) come
+  from `Node#decorations`. Content offsets such as indicators go through
+  `label_offset_x`, and layout, `TextPainter`, and bitmap labels all honor it.
 - `Quad#clip` and glyph/quad coordinates in `QuadBuilder` are physical pixels.
 - Keep `TextMetrics` (layout) and `TextPainter` (rendering) in agreement.
-  Text input measurement uses `text_for_render`, which switches between the
-  placeholder and the value.
+  Layout measures `Node#measure_text` (default: `text_for_render`). `TextInput`
+  measures its placeholder or a fixed sample, never the typed value, so its
+  frame stays stable while typing.
 - Tree snapshots are part of the public API. Add new fields carefully and keep
   `JSON::Serializable` round trips working.
 
@@ -82,6 +98,10 @@ Add specs for every behavior change. Existing coverage lives in:
 - `spec/text_input_spec.cr` — editing, focus, clipboard, caret
 - `spec/dsl_theme_spec.cr` — DSL, themes, script runner
 - `spec/hidpi_spec.cr` — physical scaling and scissor clipping
+- `spec/tree_mutation_spec.cr`, `spec/reactive_spec.cr` — mutation, `Crune.view`
+- `spec/style_spec.cr`, `spec/shape_spec.cr` — flex options, wrapping, radius
+- `spec/controls_spec.cr` — checkbox, switch, progress bar, disabled state
+- `spec/selector_spec.cr`, `spec/agent_spec.cr` — selectors, flows, MCP, CLI
 
 `Spec.before_each` clears the global font registry. Register fonts inside each
 spec that needs real metrics and do not rely on registration order.

@@ -11,41 +11,16 @@ module Crune
     getter initial_scroll_x : Float64
     getter initial_scroll_y : Float64
 
+    # Every `Style` option is accepted as a named argument.
     def initialize(
       id : String,
       *,
       label : String = "",
-      direction : FlexDirection | Symbol | String = FlexDirection::Column,
-      padding : Float64 = 0.0,
-      gap : Float64 = 0.0,
-      margin : Float64 = 0.0,
-      flex_grow : Float64 = 0.0,
-      width : Float64? = nil,
-      height : Float64? = nil,
-      background : Color | String | Nil = nil,
-      foreground : Color | String | Nil = nil,
-      border : Color | String | Nil = nil,
-      border_width : Float64 = 0.0,
-      font_family : String = "default",
-      font_size : Int32? = nil,
       scroll_x : Float64 = 0.0,
       scroll_y : Float64 = 0.0,
+      **style_options,
     )
-      style = Style.new(
-        direction: direction,
-        padding: padding,
-        gap: gap,
-        margin: margin,
-        flex_grow: flex_grow,
-        width: width,
-        height: height,
-        background: background,
-        foreground: foreground,
-        border: border,
-        border_width: border_width,
-        font_family: font_family,
-        font_size: font_size,
-      )
+      style = Style.new(**style_options)
       super(id, "scroll_view", label, style)
       @initial_scroll_x = scroll_x
       @initial_scroll_y = scroll_y
@@ -55,6 +30,17 @@ module Crune
 
     def scrollable? : Bool
       true
+    end
+
+    # Keep the user's scroll position across reactive rebuilds unless the view
+    # asks for a different initial offset.
+    def adopt_retained_state(previous : Node) : Nil
+      super
+      return unless previous.is_a?(ScrollView)
+      return unless previous.initial_scroll_x == @initial_scroll_x && previous.initial_scroll_y == @initial_scroll_y
+
+      @scroll_offset_x = previous.scroll_offset_x
+      @scroll_offset_y = previous.scroll_offset_y
     end
 
     # Largest useful horizontal offset, or zero before the first layout pass.
@@ -91,12 +77,14 @@ module Crune
         return
       end
 
-      padding = style.padding
-      max_right = children.max_of(&.frame.right)
-      max_bottom = children.max_of(&.frame.bottom)
+      # Content extents include the trailing border/padding and each child's
+      # trailing margin, so the last child can scroll fully into view.
+      inset = style.content_inset
+      max_right = children.max_of { |child| child.frame.right + child.style.margin }
+      max_bottom = children.max_of { |child| child.frame.bottom + child.style.margin }
 
-      content_width = Math.max(0.0, max_right - frame.x + padding)
-      content_height = Math.max(0.0, max_bottom - frame.y + padding)
+      content_width = Math.max(0.0, max_right - frame.x + inset)
+      content_height = Math.max(0.0, max_bottom - frame.y + inset)
       @content_width = content_width
       @content_height = content_height
 

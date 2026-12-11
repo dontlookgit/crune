@@ -1,0 +1,20 @@
+{
+  "actions": [
+    { "type": "expect", "node": "add", "disabled": true },
+    { "type": "fill", "node": "new-todo", "text": "Buy oat milk" },
+    { "type": "expect", "node": "add", "disabled": false },
+    { "type": "key", "node": "new-todo", "key": "Enter" },
+    { "type": "expect", "node": "todo-4-title", "label": "Buy oat milk" },
+    { "type": "expect", "node": "new-todo", "value": "", "focused": true },
+    { "type": "click", "node": "todo-1-done" },
+    { "type": "expect", "node": "summary", "label": "2 of 4 done" },
+    { "type": "expect", "node": "progress", "progress": 0.5 },
+    { "type": "click", "node": "filter-done" },
+    { "type": "expect", "select": "#list checkbox", "count": 2 },
+    { "type": "click", "node": "filter-all" },
+    { "type": "click", "node": "todo-3-delete" },
+    { "type": "expect", "node": "todo-3", "exists": false },
+    { "type": "expect", "select": "#list checkbox:checked", "count": 2 },
+    { "type": "fill", "node": "new-todo", "text": "Review the MCP tools" }
+  ]
+}

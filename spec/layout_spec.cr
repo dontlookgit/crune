@@ -76,4 +76,16 @@ describe Crune::FlexLayout do
 
     tall.frame.should eq(Crune::Rect.new(5.0, 5.0, 50.0, 120.0))
   end
+
+  it "insets children by border width in the FlexLayout fallback" do
+    root = Crune::Box.new(id: "root", direction: :column)
+    card = Crune::Box.new(id: "card", width: 60.0, height: 40.0, padding: 2.0, border: "#FFFFFF", border_width: 4.0)
+    child = Crune::Box.new(id: "child", height: 10.0)
+    card << child
+    root << card
+
+    Crune::App.new(root, width: 100, height: 100, layout_engine: Crune::FlexLayout.new, renderer: Crune::SoftwareRenderer.new)
+
+    child.frame.should eq(Crune::Rect.new(6.0, 6.0, 48.0, 10.0))
+  end
 end

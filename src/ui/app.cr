@@ -7,6 +7,7 @@ require "./renderer"
 require "./renderer/wgpu_renderer"
 require "./window/glfw_window"
 require "./theme"
+require "./selector"
 
 module Crune
   class NodeNotFoundError < Exception
@@ -52,6 +53,9 @@ module Crune
     getter theme : Theme = Theme.dark
 
     @springs = Hash(String, Spring).new
+    @index = Hash(String, Node).new
+    @view : Proc(Theme, Node)?
+    @dirty = false
     @frame_handlers = [] of Proc(Nil)
     @key_handlers = [] of Proc(KeyPress, Nil)
     @window_hover_id : String?
@@ -67,7 +71,9 @@ module Crune
       height : Int32 = 480,
       @layout_engine : LayoutEngine = YogaLayoutEngine.new,
       @renderer : Renderer = WgpuRenderer.new,
+      theme : Theme = Theme.dark,
     )
+      @theme = theme
       raise ArgumentError.new("width must be at least 1") if width < 1
       raise ArgumentError.new("height must be at least 1") if height < 1
 
@@ -114,11 +120,81 @@ module Crune
     end
 
     def node(id : String) : Node
-      @root.find(id) || raise NodeNotFoundError.new(id)
+      find_node(id) || raise NodeNotFoundError.new(id)
     end
 
+    # Look up a node by id through the per-layout index, falling back to a tree
+    # walk for nodes attached since the last layout pass.
     def find_node(id : String) : Node?
+      if indexed = @index[id]?
+        return indexed if attached?(indexed)
+      end
       @root.find(id)
+    end
+
+    # All nodes matching a CSS-like `Selector`, in document order.
+    def query(selector : String | Selector) : Array(Node)
+      compiled = selector.is_a?(Selector) ? selector : Selector.new(selector)
+      compiled.match_all(@root)
+    end
+
+    def query_one(selector : String | Selector) : Node?
+      compiled = selector.is_a?(Selector) ? selector : Selector.new(selector)
+      compiled.match_first(@root)
+    end
+
+    # The first node matching `selector`, raising when nothing matches.
+    def find!(selector : String | Selector) : Node
+      query_one(selector) || raise NodeNotFoundError.new(selector.to_s)
+    end
+
+    # True when this app was built with `Crune.view` and rebuilds its tree
+    # from application state after input.
+    def reactive? : Bool
+      !@view.nil?
+    end
+
+    # Install a view builder. The current root should be its output; the next
+    # invalidation rebuilds from it. `Crune.view` sets this up for you.
+    def view=(builder : Proc(Theme, Node)) : Proc(Theme, Node)
+      @view = builder
+    end
+
+    # Request a reactive rebuild on the next `tick`. Handlers dispatched by
+    # Crune (clicks, keys, typing) invalidate automatically; call this after
+    # changing state from a frame handler, timer, or background fiber.
+    def invalidate! : Nil
+      @dirty = true
+    end
+
+    def dirty? : Bool
+      @dirty
+    end
+
+    # Rebuild the tree from the view builder now. Nodes whose id and class
+    # match the previous tree keep their retained state: hover, focus, scroll
+    # offsets, and text-input edits that the view did not override.
+    def rebuild! : Nil
+      builder = @view
+      return unless builder
+
+      @dirty = false
+      fresh = builder.call(@theme)
+      reconcile(@root, fresh)
+      @root = fresh
+      layout!
+    end
+
+    # Translate a GLFW key callback into a key press. Held keys auto-repeat so
+    # Backspace, Delete, and arrow keys keep editing, but Enter and Space never
+    # re-trigger button activation while held.
+    def self.key_press_for(event : GlfwKeyEvent) : KeyPress?
+      repeat = event.action == GlfwWindow::REPEAT
+      return nil unless event.action == GlfwWindow::PRESS || repeat
+      return nil unless key = GlfwWindow.key_name(event.key)
+      return nil if repeat && key.in?("Enter", "Space")
+
+      KeyPress.new(key, GlfwWindow.modifier_names(event.mods))
     end
 
     getter focused_node_id : String?
@@ -170,6 +246,27 @@ module Crune
       scroll(node_id, dy.to_f64, dx.to_f64)
     end
 
+    # Queue a pointer press on a node, showing its pressed style until
+    # `release`. A full press-and-release is still reported with `click`.
+    def press(node_id : String) : Nil
+      node(node_id)
+      @events.enqueue(Press.new(node_id))
+    end
+
+    def release : Nil
+      @events.enqueue(Press.new)
+    end
+
+    # Queue replacing a text input's whole value (and moving the caret to the
+    # end). Applied on tick, like typing.
+    def fill(node_id : String, text : String) : Nil
+      target = node(node_id)
+      unless target.role == "text_input"
+        raise ArgumentError.new("node #{node_id.inspect} is not a text input")
+      end
+      @events.enqueue(ReplaceText.new(text, node_id))
+    end
+
     # Immediately move accessibility focus. Normally clicking or a targeted key
     # event does this for you.
     def focus(node_id : String) : Nil
@@ -186,9 +283,8 @@ module Crune
       process_events
       advance_springs(delta.total_seconds)
       @time += delta
-      advance_node_time
       emit_frame
-      layout!
+      finish_frame
     end
 
     # Fast-forward the deterministic clock without sleeping. Pending events are
@@ -205,9 +301,8 @@ module Crune
         remaining -= step
       end
       @time += duration
-      advance_node_time
       emit_frame
-      layout!
+      finish_frame
     end
 
     # Register a named spring for app-driven animations. Reading it back via
@@ -260,6 +355,7 @@ module Crune
     end
 
     def layout! : Nil
+      validate_tree!
       @layout_engine.layout(@root, @viewport)
       @root.each_node(&.post_layout)
       @root.apply_clip
@@ -268,6 +364,14 @@ module Crune
     # Remap standard theme token colors across the current tree. Custom colors
     # that are not one of the previous theme's tokens are preserved.
     def apply_theme(theme : Theme) : Theme
+      if reactive?
+        # Reactive views read theme tokens directly; rebuild instead of
+        # remapping colors.
+        @theme = theme
+        rebuild!
+        return theme
+      end
+
       previous = @theme
       @root.each_node do |node|
         style = node.style
@@ -398,7 +502,9 @@ module Crune
       window.on_scroll = nil
       @window_hover_id = nil
       @window_pressed_id = nil
-      @focused_node_id = nil
+      apply_hover(nil)
+      apply_press(nil)
+      clear_focus
       @window = nil
       @clipboard_window = nil
       @renderer.as?(WgpuRenderer).try &.detach_surface
@@ -432,10 +538,13 @@ module Crune
 
       case event.action
       when GlfwWindow::PRESS
-        @window_pressed_id = hit_test(event.x, event.y, interactive_only: true).try(&.id)
+        pressed_id = hit_test(event.x, event.y, interactive_only: true).try(&.id)
+        @window_pressed_id = pressed_id
+        @events.enqueue(Press.new(pressed_id)) if pressed_id
       when GlfwWindow::RELEASE
         pressed_id = @window_pressed_id
         @window_pressed_id = nil
+        @events.enqueue(Press.new) if pressed_id
         release_target = hit_test(event.x, event.y, interactive_only: true)
         if pressed_id && release_target && release_target.id == pressed_id
           @events.enqueue(Click.new(pressed_id))
@@ -444,10 +553,9 @@ module Crune
     end
 
     private def bridge_key(event : GlfwKeyEvent) : Nil
-      return unless event.action == GlfwWindow::PRESS
-      return unless key = GlfwWindow.key_name(event.key)
-
-      @events.enqueue(KeyPress.new(key, GlfwWindow.modifier_names(event.mods)))
+      if key_press = App.key_press_for(event)
+        @events.enqueue(key_press)
+      end
     end
 
     private def remap_theme_color(color : Color?, old_theme : Theme, new_theme : Theme) : Color?
@@ -467,27 +575,76 @@ module Crune
       clip.nil? || clip.contains?(x, y)
     end
 
+    # Rebuild the id index, rejecting duplicate ids, and drop focus that
+    # points at a node no longer in the tree.
     private def validate_tree! : Nil
-      ids = Set(String).new
+      index = Hash(String, Node).new
       @root.each_node do |node|
-        raise DuplicateNodeIdError.new(node.id) if ids.includes?(node.id)
-        ids << node.id
+        raise DuplicateNodeIdError.new(node.id) if index.has_key?(node.id)
+        index[node.id] = node
+      end
+      @index = index
+      if id = @focused_node_id
+        @focused_node_id = nil unless index.has_key?(id)
       end
     end
 
+    private def attached?(node : Node) : Bool
+      current = node
+      while parent = current.parent
+        current = parent
+      end
+      current.same?(@root)
+    end
+
+    private def finish_frame : Nil
+      rebuild! if @dirty && reactive?
+      advance_node_time
+      layout!
+    end
+
+    private def reconcile(previous : Node, fresh : Node) : Nil
+      old_nodes = Hash(String, Node).new
+      previous.each_node { |node| old_nodes[node.id] = node }
+      fresh.each_node do |node|
+        if old = old_nodes[node.id]?
+          node.adopt_retained_state(old) if old.class == node.class
+        end
+      end
+    end
+
+    # Apply queued input. Events whose target vanished since they were queued
+    # (e.g. removed by a reactive rebuild) or became disabled are dropped.
     private def process_events : Nil
       while event = @events.dequeue
+        target_id = event.node_id
+        target = target_id.try { |id| find_node(id) }
+        next if target_id && target.nil?
+
         case event
         when Click
-          activate(node(event.node_id.not_nil!))
+          if target && !target.effectively_disabled?
+            activate(target)
+            @dirty = true
+          end
         when Hover
-          apply_hover(event.node_id.try { |id| node(id) })
+          apply_hover(target)
+        when Press
+          apply_press(target.try { |node| node.effectively_disabled? ? nil : node })
         when KeyPress
           dispatch_key(event)
+          @dirty = true
         when Scroll
-          scroll_target(event.node_id.not_nil!).scroll_by(event.dx, event.dy)
+          target.try { |node| node.scroll_by(event.dx, event.dy) if node.scrollable? }
         when TypeText
           dispatch_type_text(event)
+          @dirty = true
+        when ReplaceText
+          if target && !target.effectively_disabled?
+            focus(target.id) unless target.focused?
+            target.replace_text(event.text)
+            @dirty = true
+          end
         else
           raise "unsupported event #{event.class}"
         end
@@ -504,24 +661,26 @@ module Crune
 
       target =
         if node_id = event.node_id
-          node(node_id)
+          find_node(node_id)
         else
           focused_node
         end
       return unless target
+      return if target.effectively_disabled?
 
       if target.role == "text_input" && handle_clipboard_shortcut(target, event)
         return
       end
 
       target.perform_key(event)
-      activate(target) if target.role == "button" && activation_key?(event.key)
+      activate(target) if target.activatable? && activation_key?(event.key)
     end
 
     private def dispatch_type_text(event : TypeText) : Nil
-      target = event.node_id.try { |id| node(id) } || focused_node
+      target = event.node_id.try { |id| find_node(id) } || focused_node
       return unless target
       return unless target.role == "text_input"
+      return if target.effectively_disabled?
 
       focus(target.id) unless target.focused?
       target.insert_text(event.text)
@@ -587,12 +746,6 @@ module Crune
       target
     end
 
-    private def scroll_target(node_id : String) : Node
-      target = node(node_id)
-      raise ArgumentError.new("node #{node_id.inspect} is not scrollable") unless target.scrollable?
-      target
-    end
-
     private def cycle_focus(*, backward : Bool = false) : Nil
       candidates = [] of Node
       @root.each_node { |node| candidates << node if node.focusable? }
@@ -625,6 +778,11 @@ module Crune
     private def apply_hover(target : Node?) : Nil
       @root.each_node { |node| node.state.hovered = false }
       target.try { |node| node.state.hovered = true }
+    end
+
+    private def apply_press(target : Node?) : Nil
+      @root.each_node { |node| node.state.pressed = false }
+      target.try { |node| node.state.pressed = true }
     end
 
     private def clear_focus : Nil
