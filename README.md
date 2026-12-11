@@ -80,6 +80,26 @@ same `App`.
 - Headless PNG + accessibility JSON export
 - A gallery example plus a counter, calculator, and typography example
 
+## New since 1.0 (unreleased)
+
+- **Reactive views.** `Crune.view` reruns its block after every input and
+  reconciles the new tree with the old one by node id. Focus, hover, caret,
+  typed text, toggles, and scroll offsets carry over between rebuilds.
+- **Tree mutation.** `insert`, `remove`, `detach`, `clear_children`, and
+  `replace_children`, with duplicate ids rejected at the next layout.
+- **Richer flexbox.** `align_items`, `align_self`, `justify_content`,
+  `flex_shrink`, `flex_wrap`, min/max sizes, and absolute positioning.
+- **Shapes and text.** A `radius` style for antialiased rounded corners and
+  borders (identical SDF in both renderers), plus `text_wrap` for paragraphs.
+- **Controls.** `Checkbox`, `Switch`, `ProgressBar`, a `divider`, and a
+  `disabled` state that blocks input, skips focus, and dims a whole subtree.
+- **Agent tooling.**
+  - CSS-like selectors through `app.query`.
+  - `expect` assertions inside JSON flows.
+  - A compact tree format sized for model context.
+  - A Model Context Protocol server: `--mcp` on any app built with
+    `Crune::CLI.run`.
+
 ## Requirements
 
 - Crystal `>= 1.18.0`
@@ -159,6 +179,10 @@ crystal run examples/calculator.cr -- --headless --screenshot calculator.png
 
 # Typography showcase
 crystal run examples/fonts.cr -- --headless --screenshot fonts.png
+
+# Reactive todo list with a scripted, self-checking flow
+crystal run examples/todo.cr
+crystal run examples/todo.cr -- --script examples/todo-flow.json --screenshot todo.png
 ```
 
 <p align="center">
@@ -171,15 +195,18 @@ crystal run examples/fonts.cr -- --headless --screenshot fonts.png
 require "crune"
 
 count = 0
-count_text = nil
 
-app = Crune.app("Counter", 400, 300, theme: Crune::Theme.dark) do
+# Crune.view reruns this block after each input, so the UI is a plain
+# function of `count`. Nodes are matched by id between rebuilds.
+app = Crune.view("Counter", 400, 300, theme: Crune::Theme.dark) do
   text "Counter", id: "title", font_size: 30
-  count_text = text "0", id: "count", font_size: 48, color: "#60A5FA"
+  text count.to_s, id: "count", font_size: 48, color: "#60A5FA"
 
   button "Increment", id: "increment" do
     count += 1
-    count_text.not_nil!.label = count.to_s
+  end
+  button "Reset", id: "reset", disabled: count == 0 do
+    count = 0
   end
 end
 
@@ -209,6 +236,68 @@ end
 
 `Crune.app` uses `WgpuRenderer` and `YogaLayoutEngine` by default. GPU
 initialization is lazy, so constructing an app does not require a GPU.
+
+`Crune.app` builds its tree once; keep it when you want to mutate nodes yourself
+(`label=`, `root << node`, `node.remove(child)`). `Crune.view` takes the same
+arguments and rebuilds on demand. Call `app.invalidate!` after changing state
+outside an event handler. Retained widget state yields to the view when the
+view changes the value it passes in. For example, `text_input value: ""`
+clears an input after submit.
+
+## Layout and style options
+
+Every widget constructor and DSL method accepts these style keywords. Enum
+values take symbols or strings (`:space_between`, `"space_between"`).
+
+| Option | Values |
+| --- | --- |
+| `direction` | `:column` (default), `:row` |
+| `align_items`, `align_self` | `:auto`, `:start`, `:center`, `:end`, `:stretch`, `:baseline` |
+| `justify_content` | `:start`, `:center`, `:end`, `:space_between`, `:space_around`, `:space_evenly` |
+| `flex_grow`, `flex_shrink`, `flex_wrap` | `Float64`, `Float64`, `Bool` |
+| `width`, `height`, `min_*`, `max_*` | logical pixels |
+| `position`, `top`/`right`/`bottom`/`left` | `:relative`/`:absolute`, logical pixels |
+| `padding`, `margin`, `gap`, `border_width` | logical pixels |
+| `radius` | corner radius for backgrounds, borders, and focus rings |
+| `text_wrap` | wrap text to the frame width |
+| `background`, `foreground`, `border` | `"#RRGGBB"`, `"#RRGGBBAA"`, or `Color` |
+
+## Controls
+
+```crystal
+Crune.view("Settings", 360, 240) do
+  switch "Dark mode", id: "dark", checked: dark do |value|
+    dark = value
+  end
+  checkbox "Send reports", id: "reports", checked: reports do |value|
+    reports = value
+  end
+  progress_bar 0.4, id: "upload", label: "Upload"
+  divider
+  button "Delete account", id: "delete", disabled: !admin
+end
+```
+
+Checkboxes and switches toggle on click, Enter, or Space. They expose
+`checked` in tree JSON; progress bars expose `progress`. A disabled node, and
+every node under it, ignores queued input, leaves Tab order and hit testing,
+renders dimmed, and reports `"disabled": true` in its state.
+
+## Selectors
+
+`app.query(selector)`, `app.query_one`, and `app.find!` match nodes with a
+small CSS-like grammar:
+
+| Form | Example |
+| --- | --- |
+| role or `*` | `button`, `text_input`, `*` |
+| id | `#save` |
+| attribute (`=`, `*=`, `^=`, `$=`) on `label`, `value`, `id`, `role` | `button[label="Save"]`, `[id^=todo-]` |
+| pseudo-class | `:focused`, `:hovered`, `:pressed`, `:disabled`, `:enabled`, `:checked`, `:unchecked`, `:visible`, `:interactive` |
+| descendant | `#sidebar button:enabled` |
+
+Flows and MCP tools accept `"select"` (a selector) or `"target"` (an id, or a
+selector when no node has that id) wherever they take a node.
 
 ## Themes
 
@@ -321,9 +410,81 @@ Supported actions:
 | `type` | `node`/`id`, `text` | Insert into a text input and tick |
 | `scroll` | `node`/`id`, `dy`, optional `dx` | Scroll and tick |
 | `key` | `node`/`id`, `key`, optional `modifiers` | Queue a key event and tick |
+| `fill` | target, `text` | Replace a text input's whole value and tick |
+| `press` / `release` | target (optional for `release`) | Hold or release the pointer |
+| `focus` | target | Move keyboard focus |
 | `advance_time` | `seconds` or `duration` | Fast-forward the deterministic clock |
+| `tick` | — | Apply queued input and rebuild |
+| `resize` | `width`, `height` | Change the logical viewport |
+| `screenshot` / `dump_tree` | `path`, optional `compact` | Write output mid-flow |
+| `expect` | target, plus checks | Assert state; a failure stops the flow |
+
+Every node-taking action accepts `node`/`id`, `select`, or `target`. `expect`
+checks any of:
+
+- `label`, `label_contains`, `value`
+- `checked`, `progress`
+- `focused`, `hovered`, `disabled`, `visible`
+- `exists`, or `count` (with `select`)
+
+A failed check raises `Crune::ExpectationFailed`, naming the action index and
+the actual value. The example CLIs then exit with status 2, so flows double as
+CI tests:
+
+```json
+{ "type": "expect", "select": "#list checkbox:checked", "count": 2 }
+```
 
 `Crune::ScriptRunner.run(app, path)` is also available directly from tests.
+
+## Agents over MCP
+
+Any app whose `main` goes through `Crune::CLI.run` can serve the
+[Model Context Protocol](https://modelcontextprotocol.io) on stdio:
+
+```sh
+crystal build examples/todo.cr -o todo
+./todo --mcp              # headless; add --window to also show the desktop UI
+```
+
+The server provides these tools: `get_tree` (compact by default), `query`,
+`screenshot` (returns a PNG image), `click`, `hover`, `type`, `fill`, `key`,
+`scroll`, `focus`, `advance_time`, `resize`, `expect`, and `run_flow`. Failures
+come back as tool results with `isError: true`, so an agent can read them and
+retry. Logs go to stderr.
+
+A typical MCP client entry:
+
+```json
+{ "mcpServers": { "todo": { "command": "/path/to/todo", "args": ["--mcp"] } } }
+```
+
+Embed it yourself with `Crune::MCPServer.new(app).serve(STDIN, STDOUT)`, or call
+`handle_line` from tests.
+
+`app.compact_tree` (`--dump-tree FILE --compact`) is the token-friendly tree.
+Each node has:
+
+- `[x, y, w, h]` frames;
+- label, value, checked and progress;
+- a list of active state flags;
+- `hidden: true` when it is clipped out of view.
+
+Styles are omitted.
+
+### Writing your own CLI
+
+```crystal
+Crune::CLI.run("My App", 800, 600) do |options|
+  Crune.view("My App", options.width, options.height,
+    theme: options.theme, renderer: options.renderer) do
+    text "Hello", id: "hello"
+  end
+end
+```
+
+`CLI.run` parses the options below, runs flows, writes screenshots and trees,
+serves MCP, or opens the window.
 
 ## Headless counter
 
@@ -342,7 +503,7 @@ crystal run examples/hello.cr -- \
 
 ![Headless counter render](frame.png)
 
-`--screenshot`, `--dump-tree`, and `--script` imply headless mode even if
+`--screenshot`, `--dump-tree`, `--script`, and `--mcp` imply headless mode even if
 `--headless` is omitted. The headless path does **not** call `glfwInit` and works
 without `DISPLAY` or `WAYLAND_DISPLAY`.
 
@@ -360,10 +521,13 @@ crystal run examples/hello.cr -- \
 | --- | --- |
 | `--headless` | Skip GLFW entirely and render offscreen |
 | `--renderer NAME` | `wgpu` (default) or `software`; windowed mode requires `wgpu` |
-| `--theme NAME` | Gallery only: `dark` (default) or `light` |
+| `--theme NAME` | `dark` (default) or `light` |
 | `--script FILE` | Run deterministic flow actions before rendering |
 | `--screenshot FILE` | Headless: render the current frame to an RGBA PNG |
 | `--dump-tree FILE` | Headless: write the accessibility/layout tree as pretty JSON |
+| `--compact` | Write `--dump-tree` in the compact agent format |
+| `--mcp` | Serve the Model Context Protocol on stdin/stdout (headless) |
+| `--window` | With `--mcp`, also open the desktop window |
 | `--width PIXELS` | Window/viewport width |
 | `--height PIXELS` | Window/viewport height |
 | `--advance SECONDS` | Fast-forward all registered springs by N seconds |
@@ -578,11 +742,16 @@ is driven only by `tick`/`advance_time`.
 | `src/crune.cr` | Public entrypoint and version |
 | `src/ui/app.cr` | Headless shell + windowed loop, events, focus, input, themes, PNG/JSON export |
 | `src/ui/node.cr` | Widget tree, styles, geometry, clipping, accessibility state, JSON snapshots |
-| `src/ui/dsl.cr` | `Crune.app` block DSL |
+| `src/ui/dsl.cr` | `Crune.app` / `Crune.view` block DSL |
 | `src/ui/theme.cr` | Dark/light theme tokens |
 | `src/ui/widgets/scroll_view.cr` | Clamped scrolling and post-layout content translation |
 | `src/ui/widgets/text_input.cr` | Value editing, cursor, placeholder, blink state |
-| `src/ui/script_runner.cr` | JSON flow actions for deterministic testing |
+| `src/ui/widgets/controls.cr` | `Checkbox`, `Switch`, `ProgressBar` |
+| `src/ui/script_runner.cr` | JSON flow actions and `expect` assertions |
+| `src/ui/selector.cr` | CSS-like node selectors |
+| `src/ui/compact_tree.cr` | Token-friendly tree for agents |
+| `src/ui/mcp_server.cr` | Model Context Protocol server over stdio |
+| `src/ui/cli.cr` | Shared example/app command line (`Crune::CLI.run`) |
 | `src/ui/layout.cr` | `Size`, `LayoutEngine`, and the legacy `FlexLayout` |
 | `src/ui/layout/yoga_layout.cr` | Yoga tree construction and intrinsic measurement |
 | `src/ui/font.cr` | Runtime font face, metrics/glyph caches, UTF-8 glyph runs, kerning |
@@ -590,13 +759,14 @@ is driven only by `tick`/`advance_time`.
 | `src/ui/text_metrics.cr` | Font-aware measurement with BitmapFont fallback |
 | `src/ui/text_painter.cr` | Shared logical-to-physical text positioning and glyph runs |
 | `src/ui/window/glfw_window.cr` | GLFW FFI, callbacks, clipboard, logical cursor, content scale |
-| `src/ui/renderer.cr` | `Renderer`, `Frame`, PNG output, software rasterizer |
-| `src/ui/renderer/quad_builder.cr` | Tree-to-quads expansion, clipping, HiDPI scaling, caret |
+| `src/ui/renderer.cr` | `Renderer`, `Frame`, PNG output, software quad rasterizer |
+| `src/ui/renderer/quad_builder.cr` | Tree-to-quads expansion for both renderers: clipping, shapes, decorations, HiDPI, caret |
 | `src/ui/renderer/wgpu_renderer.cr` | Offscreen/surface targets, scissor batches, swapchain resize |
 | `src/ui/events.cr` | OS-independent events and FIFO queue |
 | `src/ui/spring.cr` | Deterministic damped spring |
 | `examples/gallery.cr` | v1.0 showcase and scripted gallery asset generator |
-| `examples/hello.cr` | DSL counter with desktop/headless/script modes |
+| `examples/hello.cr` | Reactive counter with desktop/headless/script/MCP modes |
+| `examples/todo.cr` | Reactive todo list with keyed rows and a self-checking flow |
 | `examples/calculator.cr` | Inter-powered calculator |
 | `examples/fonts.cr` | Typography showcase |
 
@@ -604,11 +774,16 @@ is driven only by `tick`/`advance_time`.
 
 After Yoga produces fresh logical frames, `App#layout!` runs widget
 `post_layout` hooks and then computes clips. A root has no clip; each child
-receives (or intersects with) its parent's frame. Scroll views measure content
+receives (or intersects with) its parent's frame inset by the parent's border,
+so children never paint over a border. Borders take part in layout: content
+starts at border + padding. Scroll views measure content
 from their still-untranslated children, clamp offsets, and translate descendants
 by the final offsets. `QuadBuilder` emits clip rectangles in physical pixels;
 the wgpu renderer turns each contiguous clip run into a scissor rectangle, while
-the software renderer clips each fill directly.
+the software renderer clips each fill directly. Both renderers draw the same
+quad list. Rounded rectangles and ring borders carry a radius and stroke width
+and are shaded with one signed-distance function: in WGSL on the GPU, and per
+pixel in `Quad#coverage` for the software path.
 
 ### Yoga layout
 
@@ -637,8 +812,10 @@ The target texture, pipeline, and device are cached between frames. Call
 
 ## Current scope
 
-- Borders and focus rings are rectangular quads; `Theme#radius` is metadata for
-  future rounded clipping.
+- Rounded corners shape backgrounds, borders, and focus rings. Child clips are
+  still rectangular, so content does not follow the curve.
+- Reactive views rebuild the entire tree after each input. That is fine for
+  hundreds of nodes, but there is no partial diffing yet.
 - The 5×7 bitmap font remains the no-font fallback.
 - FreeType's `FT_Get_Kerning` reads legacy kern tables. Fonts with only GPOS
   kerning (including Inter 4.1) render with unkerned advances.
@@ -656,7 +833,11 @@ The target texture, pipeline, and device are cached between frames. Call
 crystal spec
 ```
 
-The 79 specs cover layout arithmetic, Yoga flex-grow/margins, nested intrinsic
+The 122 specs cover layout arithmetic, tree mutation, reactive rebuilds and
+retained state, flex alignment/min-max/absolute positioning, text wrapping,
+rounded-shape coverage (software vs. wgpu), checkbox/switch/progress/disabled
+controls, selectors, flow expectations, the compact tree, the MCP server, CLI
+parsing, Yoga flex-grow/margins, nested intrinsic
 sizes, event ordering, scripted clicks/hover/keys, focus cycling, text editing,
 clipboard flows, caret blinking, scroll clamping/clipping, JSON
 serialization/deserialization, viewport resize, hit testing, themes and the

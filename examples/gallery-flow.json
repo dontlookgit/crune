@@ -3,8 +3,15 @@
     { "type": "click", "node": "project-name" },
     { "type": "key", "node": "project-name", "key": "End" },
     { "type": "type", "node": "project-name", "text": " · Atlas" },
-    { "type": "click", "node": "new-item" },
+    { "type": "expect", "node": "project-name", "value": "Crune v1 · Atlas", "focused": true },
+    { "type": "click", "select": "button[label=\"New item\"]" },
+    { "type": "expect", "node": "items-count", "label": "13 items" },
+    { "type": "expect", "select": "#activity container[id^=\"activity-\"]", "count": 13 },
+    { "type": "click", "node": "compact-rows" },
+    { "type": "expect", "node": "compact-rows", "checked": true },
+    { "type": "expect", "node": "export", "disabled": true },
     { "type": "scroll", "node": "activity", "dy": 58 },
+    { "type": "expect", "node": "project-name", "value": "Crune v1 · Atlas" },
     { "type": "advance_time", "seconds": 0.25 }
   ]
 }

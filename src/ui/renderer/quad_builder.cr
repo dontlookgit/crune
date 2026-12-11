@@ -3,57 +3,60 @@ require "../bitmap_font"
 require "../text_painter"
 
 module Crune
-  # One axis-aligned, solid-color rectangle ready for batched rasterization.
-  # `clip` is in render-target pixels and is enforced by the target backend.
-  struct Quad
-    getter rect : Rect
-    getter color : Color
-    getter clip : Rect?
-
-    def initialize(@rect : Rect, @color : Color, @clip : Rect? = nil)
-    end
-  end
-
   # Expands a laid-out widget tree into a back-to-front list of colored quads.
   #
   # Coordinates and clipping are emitted in render-target pixels. Passing a
   # `scale` greater than one keeps logical Yoga geometry while rendering text
-  # and rectangles at physical HiDPI resolution.
+  # and rectangles at physical HiDPI resolution. Both `WgpuRenderer` and
+  # `SoftwareRenderer` rasterize this list, so they paint the same things.
   module QuadBuilder
+    # Alpha multiplier applied to disabled nodes and their descendants.
+    DISABLED_ALPHA = 0.45
+
     def self.build(root : Node, scale : Float64 = 1.0) : Array(Quad)
       factor = scale > 0.0 ? scale : 1.0
       quads = [] of Quad
-      append_node(root, quads, factor)
+      append_node(root, quads, factor, false)
       quads
     end
 
-    private def self.append_node(node : Node, quads : Array(Quad), scale : Float64) : Nil
+    private def self.append_node(node : Node, quads : Array(Quad), scale : Float64, dimmed : Bool) : Nil
       clip = node.clip.try { |rect| scale_rect(rect, scale) }
       return if clip.try(&.empty?)
 
+      dimmed ||= node.disabled?
+      start = quads.size
       frame = scale_rect(node.frame, scale)
-      append_background(node, frame, clip, quads)
+      append_background(node, frame, clip, quads, scale)
       append_border(node, frame, clip, quads, scale)
+      node.decorations(frame, scale).each { |quad| quads << quad.with(clip: clip) }
       append_focus_ring(node, frame, clip, quads, scale)
       append_label(node, frame, quads, clip, scale)
 
-      node.children.each { |child| append_node(child, quads, scale) }
+      if dimmed
+        (start...quads.size).each do |index|
+          quad = quads[index]
+          quads[index] = quad.with(color: quad.color.fade(DISABLED_ALPHA))
+        end
+      end
+
+      node.children.each { |child| append_node(child, quads, scale, dimmed) }
     end
 
-    private def self.append_background(node : Node, frame : Rect, clip : Rect?, quads : Array(Quad)) : Nil
+    private def self.append_background(node : Node, frame : Rect, clip : Rect?, quads : Array(Quad), scale : Float64) : Nil
       base = node.style.background
       return unless base
 
       color =
         if node.state.pressed
           base.darken(0.16)
-        elsif node.state.hovered
+        elsif node.state.hovered && !node.disabled?
           base.lighten(0.08)
         else
           base
         end
 
-      quads << Quad.new(frame, color, clip)
+      quads << Quad.new(frame, color, clip, node.style.radius * scale)
     end
 
     private def self.append_border(node : Node, frame : Rect, clip : Rect?, quads : Array(Quad), scale : Float64) : Nil
@@ -63,11 +66,15 @@ module Crune
       color = node.style.border_color
       return unless color
 
-      append_outline(frame, thickness, color, clip, quads)
+      if node.style.radius > 0.0
+        quads << Quad.new(frame, color, clip, node.style.radius * scale, thickness)
+      else
+        append_outline(frame, thickness, color, clip, quads)
+      end
     end
 
     private def self.append_focus_ring(node : Node, frame : Rect, clip : Rect?, quads : Array(Quad), scale : Float64) : Nil
-      return unless node.state.focused && node.role == "button"
+      return unless node.state.focused && node.role.in?("button", "checkbox", "switch")
 
       outline = node.style.border_color || node.style.foreground.with_alpha(190)
       inset = Rect.new(
@@ -78,11 +85,16 @@ module Crune
       )
       return if inset.empty?
 
-      append_outline(inset, 2.0 * scale, outline, clip, quads)
+      if node.style.radius > 0.0
+        radius = Math.max(0.0, node.style.radius - 3.0) * scale
+        quads << Quad.new(inset, outline, clip, radius, 2.0 * scale)
+      else
+        append_outline(inset, 2.0 * scale, outline, clip, quads)
+      end
     end
 
     private def self.append_label(node : Node, frame : Rect, quads : Array(Quad), clip : Rect?, scale : Float64) : Nil
-      return unless node.role.in?("text", "button", "text_input")
+      return unless node.draws_label?
 
       text = node.text_for_render
       color = node.text_color_for_render
@@ -90,7 +102,7 @@ module Crune
       handled = TextPainter.each_glyph_run(node, scale) do |x, y, width, height, alpha|
         quads << Quad.new(
           Rect.new(x.to_f64, y.to_f64, width.to_f64, height.to_f64),
-          color.with_alpha(alpha),
+          color.with_alpha((alpha.to_f64 * color.a / 255.0).round.to_i),
           text_clip,
         )
       end
@@ -128,8 +140,8 @@ module Crune
           append_text_line(line, x, y, font_scale, render_scale, color, clip, quads)
         end
       else
-        x = frame.x + node.style.padding * render_scale
-        y = frame.y + node.style.padding * render_scale
+        x = frame.x + (node.style.content_inset + node.label_offset_x) * render_scale
+        y = frame.y + node.style.content_inset * render_scale
         lines.each_with_index do |line, index|
           line_y = y + index * BitmapFont.line_advance(font_scale) * render_scale
           append_text_line(line, x, line_y, font_scale, render_scale, color, clip, quads)

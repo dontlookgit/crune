@@ -11,7 +11,7 @@ module Crune
   # to keep the original 5x7 bitmap fallback.
   module TextPainter
     def self.each_glyph_run(node : Node, scale : Float64 = 1.0, &) : Bool
-      return false unless node.role.in?("text", "button", "text_input")
+      return false unless node.draws_label?
 
       font = TextMetrics.font_for(node.style)
       return false unless font
@@ -28,7 +28,7 @@ module Crune
       frame_y = node.frame.y * factor
       frame_width = node.frame.width * factor
       frame_height = node.frame.height * factor
-      padding = style.padding * factor
+      padding = style.content_inset * factor
 
       start_x, start_y =
         if node.role == "button"
@@ -38,7 +38,7 @@ module Crune
           }
         else
           {
-            frame_x + padding,
+            frame_x + padding + node.label_offset_x * factor,
             frame_y + padding,
           }
         end

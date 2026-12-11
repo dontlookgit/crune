@@ -1,5 +1,6 @@
 require "json"
 require "./events"
+require "./text_metrics"
 
 module Crune
   # A small, renderer-independent 8-bit RGBA color.
@@ -61,6 +62,11 @@ module Crune
       Color.new(r, g, b, alpha)
     end
 
+    # Multiply the alpha channel, e.g. to dim disabled widgets.
+    def fade(factor : Float64) : self
+      Color.new(r, g, b, (a.to_f64 * factor.clamp(0.0, 1.0)).round.to_i)
+    end
+
     def lighten(amount : Float64) : self
       t = amount.clamp(0.0, 1.0)
       adjust = ->(channel : UInt8) { (channel.to_f64 + (255.0 - channel.to_f64) * t).round.to_i }
@@ -113,6 +119,12 @@ module Crune
       width <= 0.0 || height <= 0.0
     end
 
+    # Shrink every edge by `amount`, clamped to non-negative extents.
+    def inset(amount : Float64) : Rect
+      return self if amount <= 0.0
+      Rect.new(x + amount, y + amount, Math.max(0.0, width - amount * 2.0), Math.max(0.0, height - amount * 2.0))
+    end
+
     # Intersection with another optional clip rectangle, clamped to non-negative
     # extents. A non-overlapping intersection has zero width or height.
     def intersect(other : Rect?) : Rect
@@ -135,8 +147,11 @@ module Crune
     property hovered : Bool
     property focused : Bool
     property pressed : Bool
+    # Disabled nodes are skipped by focus cycling and hit testing, ignore
+    # clicks, keys, and text input, and render dimmed.
+    property disabled : Bool
 
-    def initialize(@hovered : Bool = false, @focused : Bool = false, @pressed : Bool = false)
+    def initialize(@hovered : Bool = false, @focused : Bool = false, @pressed : Bool = false, @disabled : Bool = false)
     end
 
     def active? : Bool
@@ -180,6 +195,47 @@ module Crune
     end
   end
 
+  # Cross-axis alignment for `align_items` and `align_self`.
+  enum Align
+    Auto
+    Start
+    Center
+    End
+    Stretch
+    Baseline
+  end
+
+  # Main-axis distribution for `justify_content`.
+  enum Justify
+    Start
+    Center
+    End
+    SpaceBetween
+    SpaceAround
+    SpaceEvenly
+  end
+
+  # `Absolute` nodes leave the flex flow and are placed by top/right/bottom/left
+  # relative to their parent's padding box.
+  enum Position
+    Relative
+    Absolute
+  end
+
+  # Coerce enum-like style values given as enum members, symbols, or strings.
+  # Symbols and strings accept snake_case (`:space_between`).
+  module StyleEnum
+    def self.coerce(type : T.class, value : T | Symbol | String) : T forall T
+      case value
+      when T
+        value
+      else
+        type.parse?(value.to_s) ||
+          raise ArgumentError.new("invalid #{type.name.split("::").last.underscore} #{value.inspect}; expected one of #{type.names.map(&.underscore).join(", ")}")
+      end
+    end
+  end
+
   # Styling shared by every node. The object is mutable so agent scripts can
   # restyle a live tree.
   class Style
@@ -190,12 +246,30 @@ module Crune
     property margin : Float64
     property gap : Float64
     property flex_grow : Float64
+    property flex_shrink : Float64
+    property? flex_wrap : Bool
     property width : Float64?
     property height : Float64?
+    property min_width : Float64?
+    property max_width : Float64?
+    property min_height : Float64?
+    property max_height : Float64?
+    property align_items : Align
+    property align_self : Align
+    property justify_content : Justify
+    property position : Position
+    property top : Float64?
+    property right : Float64?
+    property bottom : Float64?
+    property left : Float64?
     property background : Color?
     property foreground : Color
     property border_color : Color?
     property border_width : Float64
+    # Corner radius in logical pixels for backgrounds, borders, and focus rings.
+    property radius : Float64
+    # Wrap `Text` content onto multiple lines at word boundaries.
+    property? text_wrap : Bool
     property font_scale : Int32
     getter font_family : String
     getter font_size : Int32?
@@ -215,22 +289,60 @@ module Crune
       flex_grow : Float64 = 0.0,
       font_family : String = "default",
       font_size : Int32? = nil,
+      flex_shrink : Float64 = 0.0,
+      flex_wrap : Bool = false,
+      min_width : Float64? = nil,
+      max_width : Float64? = nil,
+      min_height : Float64? = nil,
+      max_height : Float64? = nil,
+      align_items : Align | Symbol | String = Align::Stretch,
+      align_self : Align | Symbol | String = Align::Auto,
+      justify_content : Justify | Symbol | String = Justify::Start,
+      position : Position | Symbol | String = Position::Relative,
+      top : Float64? = nil,
+      right : Float64? = nil,
+      bottom : Float64? = nil,
+      left : Float64? = nil,
+      radius : Float64 = 0.0,
+      text_wrap : Bool = false,
     )
       @direction = FlexDirection.parse(direction)
       @padding = validate_non_negative("padding", padding)
       @margin = validate_non_negative("margin", margin)
       @gap = validate_non_negative("gap", gap)
       @flex_grow = validate_non_negative("flex_grow", flex_grow)
+      @flex_shrink = validate_non_negative("flex_shrink", flex_shrink)
+      @flex_wrap = flex_wrap
       @width = width.try { |value| validate_non_negative("width", value) }
       @height = height.try { |value| validate_non_negative("height", value) }
+      @min_width = min_width.try { |value| validate_non_negative("min_width", value) }
+      @max_width = max_width.try { |value| validate_non_negative("max_width", value) }
+      @min_height = min_height.try { |value| validate_non_negative("min_height", value) }
+      @max_height = max_height.try { |value| validate_non_negative("max_height", value) }
+      @align_items = StyleEnum.coerce(Align, align_items)
+      @align_self = StyleEnum.coerce(Align, align_self)
+      @justify_content = StyleEnum.coerce(Justify, justify_content)
+      @position = StyleEnum.coerce(Position, position)
+      @top = top
+      @right = right
+      @bottom = bottom
+      @left = left
       @background = Color.parse(background)
       @foreground = Color.parse(foreground) || DEFAULT_FOREGROUND
       @border_color = Color.parse(border)
       @border_width = validate_non_negative("border_width", border_width)
+      @radius = validate_non_negative("radius", radius)
+      @text_wrap = text_wrap
       @font_scale = font_scale
       raise ArgumentError.new("font_scale must be at least 1") if @font_scale < 1
       @font_family = validate_font_family(font_family)
       @font_size = validate_font_size(font_size)
+    end
+
+    # Distance from a node's frame edge to its content box: border plus padding.
+    # Layout engines, text painting, and the caret all position content here.
+    def content_inset : Float64
+      @padding + @border_width
     end
 
     def font_family=(family : String) : String
@@ -303,6 +415,18 @@ module Crune
 
     # Append a child while keeping parent links and traversal invariants intact.
     def add(child : Node) : self
+      insert(@children.size, child)
+    end
+
+    # Alias for `add`, allowing `box << title << count`.
+    def <<(child : Node) : self
+      add(child)
+    end
+
+    # Insert a child at `index` (0..children.size). Re-inserting an existing
+    # child of this node is a no-op; nodes owned by another parent must be
+    # detached first. Duplicate IDs are reported by the next `App#layout!`.
+    def insert(index : Int32, child : Node) : self
       if child.same?(self)
         raise ArgumentError.new("a node cannot be its own child")
       end
@@ -319,17 +443,44 @@ module Crune
         unless existing_parent.same?(self)
           raise ArgumentError.new("node #{child.id.inspect} already has a parent")
         end
-        return self if @children.includes?(child)
+        return self if @children.any?(&.same?(child))
+      end
+
+      unless 0 <= index <= @children.size
+        raise IndexError.new("insert index #{index} out of range 0..#{@children.size}")
       end
 
       child.attach_to(self)
-      @children << child
+      @children.insert(index, child)
       self
     end
 
-    # Alias for `add`, allowing `box << title << count`.
-    def <<(child : Node) : self
-      add(child)
+    # Remove a direct child. Returns true when it was a child of this node.
+    def remove(child : Node) : Bool
+      index = @children.index(&.same?(child))
+      return false unless index
+
+      @children.delete_at(index)
+      child.detach_from_parent
+      true
+    end
+
+    # Remove this node from its parent, if any.
+    def detach : self
+      @parent.try &.remove(self)
+      self
+    end
+
+    def clear_children : self
+      @children.each(&.detach_from_parent)
+      @children.clear
+      self
+    end
+
+    def replace_children(nodes : Enumerable(Node)) : self
+      clear_children
+      nodes.each { |node| add(node) }
+      self
     end
 
     def hovered? : Bool
@@ -342,6 +493,14 @@ module Crune
 
     def pressed? : Bool
       @state.pressed
+    end
+
+    def disabled? : Bool
+      @state.disabled
+    end
+
+    def disabled=(value : Bool) : Bool
+      @state.disabled = value
     end
 
     # Register a click handler. Both zero-argument and node-argument blocks are
@@ -395,14 +554,55 @@ module Crune
       count
     end
 
+    # True when this node or an ancestor is disabled.
+    def effectively_disabled? : Bool
+      node = self
+      while node
+        return true if node.disabled?
+        node = node.parent
+      end
+      false
+    end
+
     # True for nodes that should receive pointer interaction.
     def interactive? : Bool
+      return false if effectively_disabled?
       @role.in?("button", "text_input") || !@on_click.nil?
     end
 
     # Nodes that participate in Tab/Shift+Tab focus cycling.
     def focusable? : Bool
+      return false if effectively_disabled?
       @role.in?("button", "text_input") || !@on_click.nil? || !@on_key.nil?
+    end
+
+    # Nodes whose `text_for_render` is measured and painted.
+    def draws_label? : Bool
+      @role.in?("text", "button", "text_input")
+    end
+
+    # Extra quads painted after the background/border and before the label,
+    # in render-target pixels. `frame` is this node's frame already scaled.
+    def decorations(frame : Rect, scale : Float64) : Array(Quad)
+      [] of Quad
+    end
+
+    # Logical space reserved before the label (e.g. a checkbox's box).
+    def label_offset_x : Float64
+      0.0
+    end
+
+    # Minimum content-box height, independent of the label's text height.
+    def min_content_height : Float64
+      0.0
+    end
+
+    # Copy retained, user-driven state from the node this one replaces when a
+    # reactive view is rebuilt. Subclasses extend this for their own state.
+    def adopt_retained_state(previous : Node) : Nil
+      @state.hovered = previous.state.hovered
+      @state.focused = previous.state.focused
+      @state.pressed = previous.state.pressed
     end
 
     # Hook called by App after every layout pass, before clips are computed.
@@ -417,6 +617,14 @@ module Crune
     end
 
     def insert_text(text : String) : Nil
+    end
+
+    def replace_text(text : String) : Nil
+    end
+
+    # Nodes activated (clicked) by Enter/Space while focused.
+    def activatable? : Bool
+      @role.in?("button", "checkbox", "switch")
     end
 
     # Hook for app-level theme changes; widgets with extra theme-derived colors
@@ -435,12 +643,14 @@ module Crune
     end
 
     # Compute inherited clip rectangles. Every container clips its descendants
-    # to its own frame; the root is unclipped.
+    # to its own frame inside the border, so children never paint over it; the
+    # root is unclipped.
     def apply_clip(inherited : Rect? = nil) : Nil
       @clip = inherited
       return if @children.empty?
 
-      child_clip = inherited ? inherited.intersect(@frame) : @frame
+      inner = @frame.inset(@style.border_width)
+      child_clip = inherited ? inherited.intersect(inner) : inner
       @children.each { |child| child.apply_clip(child_clip) }
     end
 
@@ -449,8 +659,23 @@ module Crune
       nil
     end
 
+    # Checked state for checkbox-like widgets, nil otherwise.
+    def checked_value : Bool?
+      nil
+    end
+
+    # Progress fraction (0..1) for progress-like widgets, nil otherwise.
+    def progress_value : Float64?
+      nil
+    end
+
     def text_for_render : String
       @label
+    end
+
+    # Text used for intrinsic layout measurement. Defaults to the rendered text.
+    def measure_text : String
+      text_for_render
     end
 
     def text_color_for_render : Color
@@ -465,120 +690,96 @@ module Crune
     protected def attach_to(parent : Node) : Nil
       @parent = parent
     end
+
+    protected def detach_from_parent : Nil
+      @parent = nil
+    end
   end
 
-  # A container using row or column flow.
+  # A container using row or column flow. Every `Style` option (`padding`,
+  # `gap`, `align_items`, `radius`, ...) is accepted as a named argument.
   class Box < Node
-    def initialize(
-      id : String,
-      *,
-      label : String = "",
-      direction : FlexDirection | Symbol | String = FlexDirection::Column,
-      padding : Float64 = 0.0,
-      margin : Float64 = 0.0,
-      gap : Float64 = 0.0,
-      flex_grow : Float64 = 0.0,
-      width : Float64? = nil,
-      height : Float64? = nil,
-      background : Color | String | Nil = nil,
-      foreground : Color | String | Nil = nil,
-      border : Color | String | Nil = nil,
-      border_width : Float64 = 0.0,
-      font_scale : Int32 = 2,
-      font_family : String = "default",
-      font_size : Int32? = nil,
-      children : Array(Node)? = nil,
-    )
-      style = Style.new(
-        direction: direction,
-        padding: padding,
-        margin: margin,
-        gap: gap,
-        flex_grow: flex_grow,
-        width: width,
-        height: height,
-        background: background,
-        foreground: foreground,
-        border: border,
-        border_width: border_width,
-        font_scale: font_scale,
-        font_family: font_family,
-        font_size: font_size,
-      )
-      super(id, "container", label, style)
+    def initialize(id : String, *, label : String = "", children : Array(Node)? = nil, **style)
+      super(id, "container", label, Style.new(**style))
       children.try &.each { |child| add(child) }
     end
   end
 
   # A text leaf. The label is the rendered text and the accessibility name.
+  # Pass `text_wrap: true` to wrap at word boundaries within the frame.
   class Text < Node
-    def initialize(
-      id : String,
-      text : String = "",
-      *,
-      font_scale : Int32 = 2,
-      padding : Float64 = 0.0,
-      margin : Float64 = 0.0,
-      flex_grow : Float64 = 0.0,
-      width : Float64? = nil,
-      height : Float64? = nil,
-      color : Color | String | Nil = nil,
-      background : Color | String | Nil = nil,
-      font_family : String = "default",
-      font_size : Int32? = nil,
-    )
-      style = Style.new(
-        direction: :row,
-        padding: padding,
-        margin: margin,
-        flex_grow: flex_grow,
-        width: width,
-        height: height,
-        background: background,
-        foreground: color,
-        font_scale: font_scale,
-        font_family: font_family,
-        font_size: font_size,
-      )
-      super(id, "text", text, style)
+    def initialize(id : String, text : String = "", *, color : Color | String | Nil = nil, **style)
+      super(id, "text", text, Style.new(**{direction: FlexDirection::Row, foreground: color}.merge(style)))
+    end
+
+    def text_for_render : String
+      return @label unless style.text_wrap?
+
+      width = frame.width - style.content_inset * 2.0
+      width > 0.0 ? TextMetrics.wrap(@label, style, width) : @label
+    end
+
+    def measure_text : String
+      @label
     end
   end
 
   # A clickable button leaf.
   class Button < Node
-    def initialize(
-      id : String,
-      label : String,
-      *,
-      font_scale : Int32 = 2,
-      padding : Float64 = 12.0,
-      margin : Float64 = 0.0,
-      flex_grow : Float64 = 0.0,
-      width : Float64? = nil,
-      height : Float64? = nil,
-      background : Color | String | Nil = "#2563EB",
-      foreground : Color | String | Nil = "#FFFFFF",
-      border : Color | String | Nil = nil,
-      border_width : Float64 = 0.0,
-      font_family : String = "default",
-      font_size : Int32? = nil,
-    )
-      style = Style.new(
-        direction: :row,
-        padding: padding,
-        margin: margin,
-        flex_grow: flex_grow,
-        width: width,
-        height: height,
-        background: background,
-        foreground: foreground,
-        border: border,
-        border_width: border_width,
-        font_scale: font_scale,
-        font_family: font_family,
-        font_size: font_size,
-      )
-      super(id, "button", label, style)
+    def initialize(id : String, label : String, **style)
+      defaults = {
+        direction:  FlexDirection::Row,
+        padding:    12.0,
+        background: "#2563EB",
+        foreground: "#FFFFFF",
+      }
+      super(id, "button", label, Style.new(**defaults.merge(style)))
+    end
+  end
+
+  # One axis-aligned, solid-color rectangle ready for batched rasterization.
+  # `clip` is in render-target pixels and is enforced by the target backend.
+  # A positive `radius` rounds the corners; a positive `stroke` paints only a
+  # ring of that width inside the rectangle (rounded borders and focus rings).
+  struct Quad
+    getter rect : Rect
+    getter color : Color
+    getter clip : Rect?
+    getter radius : Float64
+    getter stroke : Float64
+
+    def initialize(@rect : Rect, @color : Color, @clip : Rect? = nil, @radius : Float64 = 0.0, @stroke : Float64 = 0.0)
+    end
+
+    def with(*, color : Color = @color, clip : Rect? = @clip) : Quad
+      Quad.new(@rect, color, clip, @radius, @stroke)
+    end
+
+    # Plain quads are filled pixel-exactly; shaped quads use `coverage`.
+    def shaped? : Bool
+      @radius > 0.0 || @stroke > 0.0
+    end
+
+    def effective_radius : Float64
+      @radius.clamp(0.0, Math.min(@rect.width, @rect.height) / 2.0)
+    end
+
+    # Antialiased coverage (0..1) of the point (x, y), normally a pixel center,
+    # using a rounded-box signed distance field. The WGSL fragment shader uses
+    # the same formula, so GPU and software output agree.
+    def coverage(x : Float64, y : Float64) : Float64
+      half_w = @rect.width / 2.0
+      half_h = @rect.height / 2.0
+      radius = effective_radius
+      qx = (x - (@rect.x + half_w)).abs - (half_w - radius)
+      qy = (y - (@rect.y + half_h)).abs - (half_h - radius)
+      outside = Math.sqrt(Math.max(qx, 0.0) ** 2 + Math.max(qy, 0.0) ** 2)
+      distance = outside + Math.min(Math.max(qx, qy), 0.0) - radius
+
+      fill = (0.5 - distance).clamp(0.0, 1.0)
+      return fill if @stroke <= 0.0
+
+      fill * (distance + @stroke + 0.5).clamp(0.0, 1.0)
     end
   end
 
@@ -588,15 +789,19 @@ module Crune
     getter hovered : Bool
     getter focused : Bool
     getter pressed : Bool
+    # Only emitted when true, so snapshots of enabled trees are unchanged.
+    getter disabled : Bool?
 
-    def initialize(@hovered : Bool, @focused : Bool, @pressed : Bool)
+    def initialize(@hovered : Bool, @focused : Bool, @pressed : Bool, @disabled : Bool? = nil)
     end
 
     def self.from(state : NodeState) : self
-      new(state.hovered, state.focused, state.pressed)
+      new(state.hovered, state.focused, state.pressed, state.disabled ? true : nil)
     end
   end
 
+  # Style fields added after v1.0 are only emitted when they differ from their
+  # defaults, keeping older snapshots and their consumers compatible.
   struct StyleSnapshot
     include JSON::Serializable
 
@@ -614,6 +819,22 @@ module Crune
     getter font_scale : Int32
     getter font_family : String
     getter font_size : Int32?
+    getter flex_shrink : Float64?
+    getter flex_wrap : Bool?
+    getter min_width : Float64?
+    getter max_width : Float64?
+    getter min_height : Float64?
+    getter max_height : Float64?
+    getter align_items : String?
+    getter align_self : String?
+    getter justify_content : String?
+    getter position : String?
+    getter top : Float64?
+    getter right : Float64?
+    getter bottom : Float64?
+    getter left : Float64?
+    getter radius : Float64?
+    getter text_wrap : Bool?
 
     def initialize(
       @flex_direction : String,
@@ -630,6 +851,22 @@ module Crune
       @font_scale : Int32,
       @font_family : String,
       @font_size : Int32?,
+      @flex_shrink : Float64? = nil,
+      @flex_wrap : Bool? = nil,
+      @min_width : Float64? = nil,
+      @max_width : Float64? = nil,
+      @min_height : Float64? = nil,
+      @max_height : Float64? = nil,
+      @align_items : String? = nil,
+      @align_self : String? = nil,
+      @justify_content : String? = nil,
+      @position : String? = nil,
+      @top : Float64? = nil,
+      @right : Float64? = nil,
+      @bottom : Float64? = nil,
+      @left : Float64? = nil,
+      @radius : Float64? = nil,
+      @text_wrap : Bool? = nil,
     )
     end
 
@@ -649,6 +886,22 @@ module Crune
         font_scale: style.font_scale,
         font_family: style.font_family,
         font_size: style.font_size,
+        flex_shrink: style.flex_shrink > 0.0 ? style.flex_shrink : nil,
+        flex_wrap: style.flex_wrap? ? true : nil,
+        min_width: style.min_width,
+        max_width: style.max_width,
+        min_height: style.min_height,
+        max_height: style.max_height,
+        align_items: style.align_items.stretch? ? nil : style.align_items.to_s.underscore,
+        align_self: style.align_self.auto? ? nil : style.align_self.to_s.underscore,
+        justify_content: style.justify_content.start? ? nil : style.justify_content.to_s.underscore,
+        position: style.position.relative? ? nil : style.position.to_s.underscore,
+        top: style.top,
+        right: style.right,
+        bottom: style.bottom,
+        left: style.left,
+        radius: style.radius > 0.0 ? style.radius : nil,
+        text_wrap: style.text_wrap? ? true : nil,
       )
     end
   end
@@ -663,6 +916,8 @@ module Crune
     getter frame : Rect
     getter clip : Rect?
     getter value : String?
+    getter checked : Bool?
+    getter progress : Float64?
     getter scroll_offset_x : Float64?
     getter scroll_offset_y : Float64?
     getter content_width : Float64?
@@ -684,6 +939,8 @@ module Crune
       @content_height : Float64?,
       @style : StyleSnapshot,
       @children : Array(NodeSnapshot),
+      @checked : Bool? = nil,
+      @progress : Float64? = nil,
     )
     end
 
@@ -696,6 +953,8 @@ module Crune
         frame: node.frame,
         clip: node.clip,
         value: node.input_value,
+        checked: node.checked_value,
+        progress: node.progress_value,
         scroll_offset_x: node.scroll_offset_x,
         scroll_offset_y: node.scroll_offset_y,
         content_width: node.content_width,

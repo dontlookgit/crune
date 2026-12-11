@@ -27,8 +27,9 @@ module Crune
   # * cross-axis stretch (CSS `align-items: stretch`) for containers
   # * intrinsic sizes for text, buttons, and nested boxes
   #
-  # It intentionally has no C dependency. Margins and flex-grow are Yoga-only;
-  # multi-line wrapping and percentage sizes remain future backend work.
+  # It intentionally has no C dependency. Margins, flex-grow/shrink, alignment,
+  # min/max sizes, absolute positioning, and text wrapping are Yoga-only;
+  # percentage sizes remain future backend work.
   class FlexLayout < LayoutEngine
     def layout(root : Node, viewport : Size) : Nil
       width = Math.max(0.0, viewport.width)
@@ -40,7 +41,7 @@ module Crune
     private def layout_children(node : Node) : Nil
       return if node.children.empty?
 
-      padding = node.style.padding
+      padding = node.style.content_inset
       inner_x = node.frame.x + padding
       inner_y = node.frame.y + padding
       inner_width = Math.max(0.0, node.frame.width - padding * 2.0)
@@ -87,16 +88,16 @@ module Crune
         return explicit
       end
 
-      padding = node.style.padding
-      if node.role.in?("text", "button", "text_input")
-        TextMetrics.width(node.text_for_render, node.style) + padding * 2.0
+      padding = node.style.content_inset
+      if node.draws_label?
+        TextMetrics.width(node.measure_text, node.style) + node.label_offset_x + padding * 2.0
       else
         container_intrinsic_width(node, available_height)
       end
     end
 
     private def container_intrinsic_width(node : Node, available_height : Float64) : Float64
-      padding = node.style.padding
+      padding = node.style.content_inset
       return padding * 2.0 if node.children.empty?
 
       content_width =
@@ -125,16 +126,16 @@ module Crune
         return explicit
       end
 
-      padding = node.style.padding
-      if node.role.in?("text", "button", "text_input")
-        TextMetrics.height(node.text_for_render, node.style) + padding * 2.0
+      padding = node.style.content_inset
+      if node.draws_label?
+        Math.max(TextMetrics.height(node.measure_text, node.style), node.min_content_height) + padding * 2.0
       else
         container_natural_height(node, available_width)
       end
     end
 
     private def container_natural_height(node : Node, available_width : Float64) : Float64
-      padding = node.style.padding
+      padding = node.style.content_inset
       return padding * 2.0 if node.children.empty?
 
       width = node.style.width || available_width

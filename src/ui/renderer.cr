@@ -3,6 +3,7 @@ require "./node"
 require "./layout"
 require "./bitmap_font"
 require "./text_painter"
+require "./renderer/quad_builder"
 
 module Crune
   # The backend-independent result of a headless render.
@@ -21,6 +22,13 @@ module Crune
       directory = File.dirname(path)
       Dir.mkdir_p(directory) unless directory.empty? || Dir.exists?(directory)
       StumpyPNG.write(@canvas, path, bit_depth: 8, color_type: :rgb_alpha)
+    end
+
+    # Encode as an 8-bit RGBA PNG in memory, e.g. for agent transports.
+    def to_png : Bytes
+      io = IO::Memory.new
+      StumpyPNG.write(@canvas, io, bit_depth: 8, color_type: :rgb_alpha)
+      io.to_slice
     end
 
     def pixel(x : Int32, y : Int32) : Color
@@ -68,8 +76,10 @@ module Crune
     end
   end
 
-  # A small software rasterizer for colored rectangles, borders, focus rings,
-  # and 5x7 placeholder text. PNG encoding is handled by stumpy_png.
+  # A pure-Crystal rasterizer for `QuadBuilder` output. It paints the same quad
+  # list as `WgpuRenderer` at 1x: plain quads are filled pixel-exactly and
+  # rounded/stroked quads use the shared signed-distance coverage. PNG encoding
+  # is handled by stumpy_png.
   class SoftwareRenderer < Renderer
     getter background : Color
 
@@ -84,141 +94,44 @@ module Crune
       end
 
       canvas = StumpyCore::Canvas.new(width, height, rgba(@background))
-      draw_node(canvas, root)
+      QuadBuilder.build(root, 1.0).each { |quad| draw_quad(canvas, quad) }
       Frame.new(canvas)
     end
 
-    private def draw_node(canvas : StumpyCore::Canvas, node : Node) : Nil
-      draw_background(canvas, node)
-      draw_border(canvas, node)
-      draw_focus_ring(canvas, node)
-      draw_label(canvas, node)
+    private def draw_quad(canvas : StumpyCore::Canvas, quad : Quad) : Nil
+      return if quad.clip.try(&.empty?)
 
-      node.children.each { |child| draw_node(canvas, child) }
-    end
-
-    private def draw_background(canvas : StumpyCore::Canvas, node : Node) : Nil
-      base = node.style.background
-      return unless base
-
-      color =
-        if node.state.pressed
-          base.darken(0.16)
-        elsif node.state.hovered
-          base.lighten(0.08)
-        else
-          base
-        end
-
-      fill_rect(canvas, node.frame, color, node.clip)
-    end
-
-    private def draw_border(canvas : StumpyCore::Canvas, node : Node) : Nil
-      width = node.style.border_width.round.to_i
-      return if width <= 0
-
-      color = node.style.border_color
-      return unless color
-
-      draw_outline(canvas, node.frame, width, color, node.clip)
-    end
-
-    private def draw_focus_ring(canvas : StumpyCore::Canvas, node : Node) : Nil
-      return unless node.state.focused && node.role == "button"
-
-      outline = node.style.border_color || node.style.foreground.with_alpha(190)
-      inset = node.frame
-      inset = Rect.new(inset.x + 3.0, inset.y + 3.0, inset.width - 6.0, inset.height - 6.0)
-      return if inset.empty?
-
-      draw_outline(canvas, inset, 2, outline, node.clip)
-    end
-
-    private def draw_label(canvas : StumpyCore::Canvas, node : Node) : Nil
-      return unless node.role.in?("text", "button", "text_input")
-
-      text = node.text_for_render
-      color = node.text_color_for_render
-      text_clip = node.role == "text_input" ? node.clip.try { |rect| rect.intersect(node.frame) } || node.frame : node.clip
-      handled = TextPainter.each_glyph_run(node) do |x, y, width, height, alpha|
-        fill_pixel_rect(canvas, x, y, width, height, color.with_alpha(alpha), text_clip)
-      end
-
-      unless handled
-        draw_bitmap_label(canvas, node, text, color, text_clip) unless text.empty?
-      end
-
-      if caret = node.caret_rect(1.0)
-        fill_rect(canvas, caret, node.style.foreground, text_clip)
-      end
-    end
-
-    private def draw_bitmap_label(canvas : StumpyCore::Canvas, node : Node, text : String, color : Color, clip : Rect?) : Nil
-      scale = node.style.font_scale
-      lines = BitmapFont.lines(text)
-      text_width = BitmapFont.width(text, scale)
-      text_height = BitmapFont.height(text, scale)
-
-      if node.role == "button"
-        start_x = node.frame.x + (node.frame.width - text_width) / 2.0
-        start_y = node.frame.y + (node.frame.height - text_height) / 2.0
-        lines.each_with_index do |line, index|
-          line_width = BitmapFont.line_width(line, scale)
-          x = start_x + (text_width - line_width) / 2.0
-          y = start_y + index * BitmapFont.line_advance(scale)
-          draw_text_line(canvas, line, x, y, scale, color, clip)
-        end
+      if quad.shaped?
+        fill_shaped(canvas, quad)
       else
-        x = node.frame.x + node.style.padding
-        y = node.frame.y + node.style.padding
-        lines.each_with_index do |line, index|
-          draw_text_line(canvas, line, x, y + index * BitmapFont.line_advance(scale), scale, color, clip)
-        end
+        left, top, right, bottom = pixel_bounds(quad.rect)
+        fill_pixel_rect(canvas, left, top, right - left, bottom - top, quad.color, quad.clip)
       end
     end
 
-    private def draw_text_line(
-      canvas : StumpyCore::Canvas,
-      line : String,
-      x : Float64,
-      y : Float64,
-      scale : Int32,
-      color : Color,
-      clip : Rect?,
-    ) : Nil
-      cursor_x = x.round.to_i
-      top = y.round.to_i
-      advance = (BitmapFont::GLYPH_WIDTH + BitmapFont::GLYPH_GAP) * scale
-
-      line.each_char do |char|
-        rows = BitmapFont.rows_for(char)
-        rows.each_with_index do |row, row_index|
-          row.each_char_with_index do |bit, column_index|
-            next unless bit == '1'
-
-            pixel_x = cursor_x + column_index * scale
-            pixel_y = top + row_index * scale
-            fill_pixel_block(canvas, pixel_x, pixel_y, scale, scale, color, clip)
-          end
-        end
-        cursor_x += advance
+    private def fill_shaped(canvas : StumpyCore::Canvas, quad : Quad) : Nil
+      left = Math.max(quad.rect.x.floor.to_i, 0)
+      top = Math.max(quad.rect.y.floor.to_i, 0)
+      right = Math.min(quad.rect.right.ceil.to_i, canvas.width)
+      bottom = Math.min(quad.rect.bottom.ceil.to_i, canvas.height)
+      if clip = quad.clip
+        clip_left, clip_top, clip_right, clip_bottom = pixel_bounds(clip)
+        left = Math.max(left, clip_left)
+        top = Math.max(top, clip_top)
+        right = Math.min(right, clip_right)
+        bottom = Math.min(bottom, clip_bottom)
       end
-    end
-
-    private def draw_outline(canvas : StumpyCore::Canvas, rect : Rect, thickness : Int32, color : Color, clip : Rect?) : Nil
-      left, top, right, bottom = pixel_bounds(rect)
       return if right <= left || bottom <= top
 
-      thickness = Math.min(thickness, Math.min(right - left, bottom - top))
-      fill_pixel_rect(canvas, left, top, right - left, thickness, color, clip)
-      fill_pixel_rect(canvas, left, bottom - thickness, right - left, thickness, color, clip)
-      fill_pixel_rect(canvas, left, top + thickness, thickness, bottom - top - thickness * 2, color, clip)
-      fill_pixel_rect(canvas, right - thickness, top + thickness, thickness, bottom - top - thickness * 2, color, clip)
-    end
+      (top...bottom).each do |pixel_y|
+        (left...right).each do |pixel_x|
+          coverage = quad.coverage(pixel_x + 0.5, pixel_y + 0.5)
+          next if coverage <= 0.0
 
-    private def fill_rect(canvas : StumpyCore::Canvas, rect : Rect, color : Color, clip : Rect? = nil) : Nil
-      left, top, right, bottom = pixel_bounds(rect)
-      fill_pixel_rect(canvas, left, top, right - left, bottom - top, color, clip)
+          color = coverage >= 1.0 ? quad.color : quad.color.fade(coverage)
+          canvas.set(pixel_x, pixel_y, rgba(color).over(canvas.get(pixel_x, pixel_y)))
+        end
+      end
     end
 
     private def fill_pixel_rect(canvas : StumpyCore::Canvas, x : Int32, y : Int32, width : Int32, height : Int32, color : Color, clip : Rect? = nil) : Nil
@@ -244,10 +157,6 @@ module Crune
           canvas.set(pixel_x, pixel_y, source.over(canvas.get(pixel_x, pixel_y)))
         end
       end
-    end
-
-    private def fill_pixel_block(canvas : StumpyCore::Canvas, x : Int32, y : Int32, width : Int32, height : Int32, color : Color, clip : Rect? = nil) : Nil
-      fill_pixel_rect(canvas, x, y, width, height, color, clip)
     end
 
     private def pixel_bounds(rect : Rect) : {Int32, Int32, Int32, Int32}

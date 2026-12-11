@@ -24,13 +24,19 @@ module Crune
       height_mode : LibYoga::YGMeasureMode,
     ) : LibYoga::YGSize
       natural_width, natural_height =
-        if node.role.in?("text", "button", "text_input")
+        if node.draws_label?
+          style = node.style
+          offset = node.label_offset_x
+          text = node.measure_text
+          if style.text_wrap? && width_mode != LibYoga::YGMeasureMode::Undefined
+            text = TextMetrics.wrap(text, style, available_width.to_f64 - offset)
+          end
           {
-            TextMetrics.width(node.text_for_render, node.style),
-            TextMetrics.height(node.text_for_render, node.style),
+            TextMetrics.width(text, style) + offset,
+            Math.max(TextMetrics.height(text, style), node.min_content_height),
           }
         else
-          {0.0, 0.0}
+          {0.0, node.min_content_height}
         end
 
       LibYoga::YGSize.new(
@@ -115,10 +121,27 @@ module Crune
       LibYoga.node_style_set_flex_direction(yoga_node, flex_direction)
       LibYoga.node_style_set_padding(yoga_node, LibYoga::YGEdge::All, style.padding.to_f32)
       LibYoga.node_style_set_margin(yoga_node, LibYoga::YGEdge::All, style.margin.to_f32)
+      LibYoga.node_style_set_border(yoga_node, LibYoga::YGEdge::All, style.border_width.to_f32)
       LibYoga.node_style_set_gap(yoga_node, LibYoga::YGGutter::All, style.gap.to_f32)
       LibYoga.node_style_set_flex_grow(yoga_node, style.flex_grow.to_f32)
+      LibYoga.node_style_set_flex_shrink(yoga_node, style.flex_shrink.to_f32)
+      LibYoga.node_style_set_flex_wrap(yoga_node, style.flex_wrap? ? LibYoga::YGWrap::Wrap : LibYoga::YGWrap::NoWrap)
       style.width.try { |value| LibYoga.node_style_set_width(yoga_node, value.to_f32) }
       style.height.try { |value| LibYoga.node_style_set_height(yoga_node, value.to_f32) }
+      style.min_width.try { |value| LibYoga.node_style_set_min_width(yoga_node, value.to_f32) }
+      style.max_width.try { |value| LibYoga.node_style_set_max_width(yoga_node, value.to_f32) }
+      style.min_height.try { |value| LibYoga.node_style_set_min_height(yoga_node, value.to_f32) }
+      style.max_height.try { |value| LibYoga.node_style_set_max_height(yoga_node, value.to_f32) }
+      LibYoga.node_style_set_align_items(yoga_node, yoga_align(style.align_items))
+      LibYoga.node_style_set_align_self(yoga_node, yoga_align(style.align_self))
+      LibYoga.node_style_set_justify_content(yoga_node, yoga_justify(style.justify_content))
+      if style.position.absolute?
+        LibYoga.node_style_set_position_type(yoga_node, LibYoga::YGPositionType::Absolute)
+      end
+      style.top.try { |value| LibYoga.node_style_set_position(yoga_node, LibYoga::YGEdge::Top, value.to_f32) }
+      style.right.try { |value| LibYoga.node_style_set_position(yoga_node, LibYoga::YGEdge::Right, value.to_f32) }
+      style.bottom.try { |value| LibYoga.node_style_set_position(yoga_node, LibYoga::YGEdge::Bottom, value.to_f32) }
+      style.left.try { |value| LibYoga.node_style_set_position(yoga_node, LibYoga::YGEdge::Left, value.to_f32) }
 
       if node.children.empty?
         context = YogaMeasureContext.new(node)
@@ -131,6 +154,28 @@ module Crune
         # YGNodeFreeRecursive runs.
         measure_contexts << context
         context_pointers << measure_context
+      end
+    end
+
+    private def yoga_align(align : Align) : LibYoga::YGAlign
+      case align
+      in .auto?     then LibYoga::YGAlign::Auto
+      in .start?    then LibYoga::YGAlign::FlexStart
+      in .center?   then LibYoga::YGAlign::Center
+      in .end?      then LibYoga::YGAlign::FlexEnd
+      in .stretch?  then LibYoga::YGAlign::Stretch
+      in .baseline? then LibYoga::YGAlign::Baseline
+      end
+    end
+
+    private def yoga_justify(justify : Justify) : LibYoga::YGJustify
+      case justify
+      in .start?         then LibYoga::YGJustify::FlexStart
+      in .center?        then LibYoga::YGJustify::Center
+      in .end?           then LibYoga::YGJustify::FlexEnd
+      in .space_between? then LibYoga::YGJustify::SpaceBetween
+      in .space_around?  then LibYoga::YGJustify::SpaceAround
+      in .space_evenly?  then LibYoga::YGJustify::SpaceEvenly
       end
     end
 
