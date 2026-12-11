@@ -10,7 +10,12 @@ WGSL render pass:
 - **Headless:** no window and no GLFW initialization; render offscreen to a PNG
   and dump the accessibility/layout tree as JSON.
 
-![Crune running in a GLFW window](windowed.png)
+<p align="center">
+  <img src="calculator-example.png" width="420" alt="Crune Calculator built with Crune and Inter">
+</p>
+
+*Example app: a calculator built with Crune, using Inter typography, Yoga
+layout, GLFW windowing, and the wgpu quad renderer.*
 
 Under the hood:
 
@@ -114,6 +119,8 @@ crystal run examples/hello.cr
 
 This opens a resizable 640×480 GLFW window. Click **Increment** or focus it and
 press Enter/Space. Close the window to exit.
+
+![Crune running in a GLFW window](windowed.png)
 
 For automated smoke runs, an optional frame limit avoids a hanging window:
 
