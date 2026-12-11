@@ -11,5 +11,5 @@ require "./ui/mcp_server"
 require "./ui/cli"
 
 module Crune
-  VERSION = "1.0.0"
+  VERSION = "1.1.0"
 end

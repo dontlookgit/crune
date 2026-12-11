@@ -465,7 +465,7 @@ module Crune
       frame_seconds = 1.0 / target_fps
       max_frames = ENV["CRUNE_WINDOW_FRAMES"]?.try(&.to_i?)
       frame_index = 0
-      last_frame = Time.monotonic
+      last_frame = monotonic_now
 
       until window.should_close?
         break if max_frames && frame_index >= max_frames
@@ -481,7 +481,7 @@ module Crune
           resize_to(window.window_width, window.window_height)
         end
 
-        now = Time.monotonic
+        now = monotonic_now
         delta = now - last_frame
         last_frame = now
 
@@ -489,7 +489,7 @@ module Crune
         gpu.render_to_surface(@root, @viewport)
         frame_index += 1
 
-        elapsed = (Time.monotonic - now).total_seconds
+        elapsed = (monotonic_now - now).total_seconds
         idle = frame_seconds - elapsed
         sleep(idle.seconds) if idle > 0.0
       end
@@ -521,6 +521,16 @@ module Crune
       Dir.mkdir_p(directory) unless directory.empty? || Dir.exists?(directory)
       File.write(path, snapshot.to_pretty_json + "\n")
       snapshot
+    end
+
+    # `Time.instant` replaced `Time.monotonic` in Crystal 1.19; keep the
+    # documented 1.18 floor without triggering deprecation warnings on 1.22+.
+    private def monotonic_now
+      {% if compare_versions(Crystal::VERSION, "1.19.0") >= 0 %}
+        Time.instant
+      {% else %}
+        Time.monotonic
+      {% end %}
     end
 
     private def bridge_pointer_move(x : Float64, y : Float64) : Nil

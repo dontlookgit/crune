@@ -10,10 +10,10 @@ Yoga layout, event queue, and render pass in two first-class modes:
   inspect the accessibility/layout tree as JSON, and drive deterministic flows.
 
 <p align="center">
-  <img src="gallery.png" width="900" alt="Crune Gallery running with the v1.0 DSL, dark theme, scrolling, and text input">
+  <img src="gallery.png" width="900" alt="Crune Gallery running with the v1.1 DSL, dark theme, scrolling, and text input">
 </p>
 
-*The v1.0 gallery: block DSL, Inter typography, dark theme, clipped scrolling,
+*The v1.1 gallery: block DSL, Inter typography, dark theme, clipped scrolling,
 text input, focus rings, and scripted interactions.*
 
 Under the hood:
@@ -44,7 +44,7 @@ The headless path has no event loop, OS window, hidden timer, or wall-clock
 dependency. The desktop path adds only a thin GLFW input/render loop around the
 same `App`.
 
-## What's in v1.0
+## What's in v1.1
 
 - Declarative `Box`, `Text`, `Button`, `TextInput`, and `ScrollView` widgets
 - A compact `Crune.app` block DSL with `column`, `row`, `box`, `text`, `button`,
@@ -80,7 +80,7 @@ same `App`.
 - Headless PNG + accessibility JSON export
 - A gallery example plus a counter, calculator, and typography example
 
-## New since 1.0 (unreleased)
+## New in v1.1
 
 - **Reactive views.** `Crune.view` reruns its block after every input and
   reconciles the new tree with the old one by node id. Focus, hover, caret,
@@ -140,7 +140,7 @@ vulkaninfo --summary
 
 ## Gallery
 
-The gallery exercises the full v1.0 surface. It supports dark/light themes,
+The gallery exercises the full v1.1 surface. It supports dark/light themes,
 windowed mode, headless output, and JSON flows.
 
 ```sh
@@ -764,7 +764,7 @@ is driven only by `tick`/`advance_time`.
 | `src/ui/renderer/wgpu_renderer.cr` | Offscreen/surface targets, scissor batches, swapchain resize |
 | `src/ui/events.cr` | OS-independent events and FIFO queue |
 | `src/ui/spring.cr` | Deterministic damped spring |
-| `examples/gallery.cr` | v1.0 showcase and scripted gallery asset generator |
+| `examples/gallery.cr` | v1.1 showcase and scripted gallery asset generator |
 | `examples/hello.cr` | Reactive counter with desktop/headless/script/MCP modes |
 | `examples/todo.cr` | Reactive todo list with keyed rows and a self-checking flow |
 | `examples/calculator.cr` | Inter-powered calculator |

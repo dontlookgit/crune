@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.0] - 2026-12-11
+
+Reactive views, richer layout and controls, and agent tooling.
 
 ### Added
 

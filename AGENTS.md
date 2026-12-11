@@ -6,7 +6,7 @@ Guidance for coding agents working in the Crune repository.
 
 Crune is a Crystal GUI library with one widget tree shared by a GLFW/WebGPU
 desktop loop and a deterministic headless renderer. The release target is the
-v1.0 API documented in `README.md`.
+v1.1 API documented in `README.md`.
 
 Keep these boundaries intact:
 
