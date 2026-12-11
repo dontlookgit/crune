@@ -7,7 +7,8 @@ require "../src/crune"
 #   crystal run examples/gallery.cr
 #   crystal run examples/gallery.cr -- \
 #     --headless --script examples/gallery-flow.json \
-#     --screenshot gallery.png --dump-tree gallery_tree.json
+#     --screenshot examples/showcase/gallery.png \
+#     --dump-tree examples/showcase/gallery-tree.json
 #   crystal run examples/gallery.cr -- --mcp      # drive it from an agent
 
 record ActivityItem, number : Int32, title : String, age : String

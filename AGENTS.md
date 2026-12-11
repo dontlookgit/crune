@@ -113,14 +113,17 @@ Regenerate checked-in assets when examples or visuals change:
 ```sh
 crystal run examples/gallery.cr -- \
   --headless --script examples/gallery-flow.json \
-  --screenshot gallery.png --dump-tree gallery_tree.json
+  --screenshot examples/showcase/gallery.png \
+  --dump-tree examples/showcase/gallery-tree.json
 
 crystal run examples/hello.cr -- \
   --headless --script examples/hello-flow.json \
-  --screenshot frame.png --dump-tree tree.json
+  --screenshot examples/showcase/counter.png \
+  --dump-tree examples/showcase/counter-tree.json
 ```
 
-`gallery.png` is the README hero. Keep `gallery_tree.json` in sync with it.
+`examples/showcase/` holds every image and tree dump used by the README.
+`gallery.png` is the hero image; keep `gallery-tree.json` in sync with it.
 
 ## Release checklist
 

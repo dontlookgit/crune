@@ -4,7 +4,8 @@ require "../src/crune"
 #
 #   crystal run examples/todo.cr
 #   crystal run examples/todo.cr -- \
-#     --headless --script examples/todo-flow.json --screenshot todo.png
+#     --headless --script examples/todo-flow.json \
+#     --screenshot examples/showcase/todo.png
 #   crystal run examples/todo.cr -- --mcp
 
 class Todo

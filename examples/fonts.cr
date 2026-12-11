@@ -4,8 +4,8 @@ require "../src/crune"
 # Typography showcase using the bundled Inter variable font.
 #
 #   crystal run examples/fonts.cr
-#   crystal run examples/fonts.cr -- --headless --screenshot fonts.png
-#   crystal run examples/fonts.cr -- --headless --screenshot fonts.png --dump-tree fonts.json
+#   crystal run examples/fonts.cr -- \
+#     --headless --screenshot examples/showcase/fonts.png
 
 width = 720
 height = 560

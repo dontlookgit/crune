@@ -4,7 +4,8 @@ require "../src/crune"
 # A compact calculator using Inter and Yoga flex layout.
 #
 #   crystal run examples/calculator.cr
-#   crystal run examples/calculator.cr -- --headless --screenshot calculator.png
+#   crystal run examples/calculator.cr -- \
+#     --headless --screenshot examples/showcase/calculator.png
 
 width = 400
 height = 600

@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Reorganized the README and moved generated example media into
+  `examples/showcase/`.
+
 ## [1.1.0] - 2026-12-11
 
 Reactive views, richer layout and controls, and agent tooling.

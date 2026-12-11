@@ -7,12 +7,14 @@ require "../src/crune"
 #
 # Headless:
 #   crystal run examples/hello.cr -- \
-#     --headless --screenshot frame.png --dump-tree tree.json
+#     --headless --screenshot examples/showcase/counter.png \
+#     --dump-tree examples/showcase/counter-tree.json
 #
 # Scripted:
 #   crystal run examples/hello.cr -- \
 #     --headless --script examples/hello-flow.json \
-#     --screenshot frame.png --dump-tree tree.json
+#     --screenshot examples/showcase/counter.png \
+#     --dump-tree examples/showcase/counter-tree.json
 #
 # Agent-driven (Model Context Protocol on stdio):
 #   crystal run examples/hello.cr -- --mcp
