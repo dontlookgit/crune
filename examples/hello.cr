@@ -60,33 +60,41 @@ if !headless_mode && !renderer.is_a?(Crune::WgpuRenderer)
   abort "windowed mode requires --renderer wgpu; use --headless for the software renderer"
 end
 
+inter_path = File.expand_path("../assets/fonts/InterVariable.ttf", __DIR__)
+Crune::Fonts.register("inter", inter_path)
+Crune::Fonts.default = "inter"
+
 count = 0
 
 title = Crune::Text.new(
   id: "title",
   text: "Crune Counter",
-  font_scale: 3,
+  font_family: "inter",
+  font_size: 30,
   color: "#F8FAFC",
 )
 
 subtitle = Crune::Text.new(
   id: "subtitle",
-  text: "An agent-first GUI built in pure Crystal",
-  font_scale: 1,
+  text: "An agent-first GUI with real TTF rendering",
+  font_family: "inter",
+  font_size: 13,
   color: "#94A3B8",
 )
 
 count_caption = Crune::Text.new(
   id: "count-caption",
   text: "CURRENT COUNT",
-  font_scale: 1,
+  font_family: "inter",
+  font_size: 11,
   color: "#94A3B8",
 )
 
 count_value = Crune::Text.new(
   id: "count",
   text: "0",
-  font_scale: 5,
+  font_family: "inter",
+  font_size: 44,
   color: "#60A5FA",
 )
 
@@ -105,6 +113,8 @@ increment = Crune::Button.new(
   id: "increment",
   label: "Increment",
   width: 180.0,
+  font_family: "inter",
+  font_size: 18,
   padding: 14.0,
   background: "#2563EB",
   foreground: "#FFFFFF",
@@ -115,7 +125,8 @@ increment = Crune::Button.new(
 hint = Crune::Text.new(
   id: "hint",
   text: "Drive me with app.click(\"increment\") and app.tick",
-  font_scale: 1,
+  font_family: "inter",
+  font_size: 12,
   color: "#64748B",
 )
 

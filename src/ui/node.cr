@@ -181,6 +181,8 @@ module Crune
     property border_color : Color?
     property border_width : Float64
     property font_scale : Int32
+    getter font_family : String
+    getter font_size : Int32?
 
     def initialize(
       direction : FlexDirection | Symbol | String = FlexDirection::Column,
@@ -195,6 +197,8 @@ module Crune
       font_scale : Int32 = 2,
       margin : Float64 = 0.0,
       flex_grow : Float64 = 0.0,
+      font_family : String = "default",
+      font_size : Int32? = nil,
     )
       @direction = FlexDirection.parse(direction)
       @padding = validate_non_negative("padding", padding)
@@ -209,6 +213,28 @@ module Crune
       @border_width = validate_non_negative("border_width", border_width)
       @font_scale = font_scale
       raise ArgumentError.new("font_scale must be at least 1") if @font_scale < 1
+      @font_family = validate_font_family(font_family)
+      @font_size = validate_font_size(font_size)
+    end
+
+    def font_family=(family : String) : String
+      @font_family = validate_font_family(family)
+    end
+
+    def font_size=(size : Int32?) : Int32?
+      @font_size = validate_font_size(size)
+    end
+
+    private def validate_font_size(size : Int32?) : Int32?
+      if value = size
+        raise ArgumentError.new("font_size must be greater than zero") if value < 1
+      end
+      size
+    end
+
+    private def validate_font_family(family : String) : String
+      raise ArgumentError.new("font_family must not be empty") if family.empty?
+      family
     end
 
     private def validate_non_negative(name : String, value : Float64) : Float64
@@ -368,6 +394,8 @@ module Crune
       border : Color | String | Nil = nil,
       border_width : Float64 = 0.0,
       font_scale : Int32 = 2,
+      font_family : String = "default",
+      font_size : Int32? = nil,
       children : Array(Node)? = nil,
     )
       style = Style.new(
@@ -383,6 +411,8 @@ module Crune
         border: border,
         border_width: border_width,
         font_scale: font_scale,
+        font_family: font_family,
+        font_size: font_size,
       )
       super(id, "container", label, style)
       children.try &.each { |child| add(child) }
@@ -403,6 +433,8 @@ module Crune
       height : Float64? = nil,
       color : Color | String | Nil = nil,
       background : Color | String | Nil = nil,
+      font_family : String = "default",
+      font_size : Int32? = nil,
     )
       style = Style.new(
         direction: :row,
@@ -414,6 +446,8 @@ module Crune
         background: background,
         foreground: color,
         font_scale: font_scale,
+        font_family: font_family,
+        font_size: font_size,
       )
       super(id, "text", text, style)
     end
@@ -435,6 +469,8 @@ module Crune
       foreground : Color | String | Nil = "#FFFFFF",
       border : Color | String | Nil = nil,
       border_width : Float64 = 0.0,
+      font_family : String = "default",
+      font_size : Int32? = nil,
     )
       style = Style.new(
         direction: :row,
@@ -448,6 +484,8 @@ module Crune
         border: border,
         border_width: border_width,
         font_scale: font_scale,
+        font_family: font_family,
+        font_size: font_size,
       )
       super(id, "button", label, style)
     end
@@ -483,6 +521,8 @@ module Crune
     getter border_color : String?
     getter border_width : Float64
     getter font_scale : Int32
+    getter font_family : String
+    getter font_size : Int32?
 
     def initialize(
       @flex_direction : String,
@@ -497,6 +537,8 @@ module Crune
       @border_color : String?,
       @border_width : Float64,
       @font_scale : Int32,
+      @font_family : String,
+      @font_size : Int32?,
     )
     end
 
@@ -514,6 +556,8 @@ module Crune
         border_color: style.border_color.try(&.to_s),
         border_width: style.border_width,
         font_scale: style.font_scale,
+        font_family: style.font_family,
+        font_size: style.font_size,
       )
     end
   end

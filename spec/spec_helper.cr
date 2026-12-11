@@ -8,3 +8,7 @@ module SpecSupport
     path
   end
 end
+
+Spec.before_each do
+  Crune::Fonts.clear
+end

@@ -1,5 +1,6 @@
 require "../node"
 require "../bitmap_font"
+require "../text_painter"
 
 module Crune
   # One axis-aligned, solid-color rectangle ready for batched rasterization.
@@ -76,6 +77,14 @@ module Crune
     private def self.append_label(node : Node, quads : Array(Quad)) : Nil
       return unless node.role == "text" || node.role == "button"
       return if node.label.empty?
+
+      handled = TextPainter.each_glyph_run(node) do |x, y, width, height, alpha|
+        quads << Quad.new(
+          Rect.new(x.to_f64, y.to_f64, width.to_f64, height.to_f64),
+          node.style.foreground.with_alpha(alpha),
+        )
+      end
+      return if handled
 
       scale = node.style.font_scale
       lines = BitmapFont.lines(node.label)

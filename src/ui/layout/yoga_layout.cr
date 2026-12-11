@@ -1,6 +1,7 @@
 require "../../bindings/lib_yoga"
 require "../layout"
 require "../bitmap_font"
+require "../text_metrics"
 
 module Crune
   # Heap-backed context attached to a temporary Yoga node. A stable allocation
@@ -26,8 +27,8 @@ module Crune
         case node
         when Text, Button
           {
-            BitmapFont.width(node.label, node.style.font_scale),
-            BitmapFont.height(node.label, node.style.font_scale),
+            TextMetrics.width(node.label, node.style),
+            TextMetrics.height(node.label, node.style),
           }
         else
           {0.0, 0.0}

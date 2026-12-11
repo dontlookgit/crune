@@ -1,5 +1,5 @@
 name: crune
-version: 0.3.0
+version: 0.4.0
 
 authors:
   - Crune Contributors
@@ -7,8 +7,8 @@ authors:
 description: |
   An agent-first GUI library for Crystal with shared headless and GLFW desktop
   modes. Build declarative widget trees, lay them out with Meta Yoga, render
-  through wgpu-native surfaces or offscreen software fallback, inspect the
-  accessibility tree as JSON, and drive interactions from deterministic scripts.
+  real FreeType fonts and UI quads through wgpu-native or a software fallback,
+  inspect the accessibility tree as JSON, and drive interactions from scripts.
 
 crystal: ">= 1.18.0, < 2.0.0"
 

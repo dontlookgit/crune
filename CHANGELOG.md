@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.4.0] - 2026-12-11
+
+### Added
+
+- Runtime TTF/OTF loading through FreeType 2.
+- Process-global `Crune::Fonts` registry with exact-name, configured-default,
+  and `"default"` fallback resolution.
+- FreeType size-metric and rasterized-glyph caching, including kerning cache.
+- Antialiased grayscale and mono bitmap glyph runs rendered as alpha quads
+  through both `SoftwareRenderer` and the existing wgpu quad pipeline.
+- Per-style `font_family` and `font_size`, including JSON snapshot fields and
+  `font_scale * 8` fallback sizing.
+- `TextMetrics` and `TextPainter` shared by Yoga layout, `FlexLayout`, software
+  rendering, and `QuadBuilder`.
+- Bundled Inter 4.1 variable font and SIL OFL 1.1 license under `assets/fonts/`.
+- `examples/fonts.cr` typography showcase and Inter-powered calculator example.
+- FreeType installation script and documentation.
+
+### Compatibility
+
+- No registered font still uses the original 5×7 bitmap metrics and rendering
+  path.
+- Existing layout, JSON, event, animation, headless, and GLFW surface behavior
+  is retained.
+
 ## [0.3.0] - 2026-12-11
 
 Initial public release of Crune.

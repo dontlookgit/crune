@@ -2,6 +2,7 @@ require "stumpy_png"
 require "./node"
 require "./layout"
 require "./bitmap_font"
+require "./text_painter"
 
 module Crune
   # The backend-independent result of a headless render.
@@ -136,6 +137,11 @@ module Crune
     private def draw_label(canvas : StumpyCore::Canvas, node : Node) : Nil
       return unless node.role == "text" || node.role == "button"
       return if node.label.empty?
+
+      handled = TextPainter.each_glyph_run(node) do |x, y, width, height, alpha|
+        fill_pixel_rect(canvas, x, y, width, height, node.style.foreground.with_alpha(alpha))
+      end
+      return if handled
 
       scale = node.style.font_scale
       lines = BitmapFont.lines(node.label)

@@ -19,8 +19,10 @@ Under the hood:
 - **Window:** GLFW 3.4 with `GLFW_CLIENT_API = GLFW_NO_API`
 - **GPU rendering:** [`raj/wgpu-cr`](https://github.com/raj/wgpu-cr) and
   wgpu-native, targeting an offscreen texture or a live window surface
-- **Fallback rendering:** the original pure-Crystal `stumpy_png` software
-  rasterizer, for headless mode
+- **Text:** runtime TTF/OTF fonts through FreeType 2, rasterized on the CPU into
+  antialiased alpha quads; Inter is the bundled reference font
+- **Fallback:** the original 5×7 bitmap font and pure-Crystal `stumpy_png`
+  software rasterizer
 - **Inspection:** serialized laid-out widget/accessibility trees
 - **Interaction:** one deterministic event queue and spring clock for both
   scripted and real OS input
@@ -45,6 +47,10 @@ same `App`.
 - Yoga-backed flexbox layout with row/column flow, padding, margins, gaps,
   explicit sizes, flex-grow, cross-axis stretch, and intrinsic text/button
   measurement
+- Real TTF/OTF text with per-style `font_family` and `font_size`, runtime
+  registration, cached FreeType metrics/glyphs, UTF-8 fallback handling, and
+  antialiased rendering through the existing quad batch
+- Automatic fallback to the original 5×7 bitmap font when no font resolves
 - Pluggable `LayoutEngine` with the original pure-Crystal `FlexLayout` still
   available as a compatibility backend
 - **`GlfwWindow`** desktop layer with framebuffer resize callbacks and native
@@ -66,6 +72,7 @@ same `App`.
 - `shards`
 - Meta Yoga's `libyogacore`
 - GLFW 3.4 development files
+- FreeType 2 development files (`libfreetype-dev` / `freetype2`)
 - Vulkan (or another wgpu backend supported by wgpu-native); a software Vulkan
   driver such as lavapipe is sufficient
 - `curl` and `unzip` for the wgpu-native post-install download
@@ -73,10 +80,11 @@ same `App`.
 ### Install
 
 ```sh
-# Ubuntu/Debian install libyoga-dev/libglfw3-dev; other Linux systems build
-# Yoga with CMake and install GLFW through their package manager.
+# Ubuntu/Debian install the system packages; other Linux systems use their
+# package manager, with a CMake fallback for Yoga.
 ./scripts/install_yoga.sh
 ./scripts/install_glfw.sh
+./scripts/install_freetype.sh
 
 # Installs Crystal shards and downloads wgpu-native.
 shards install
@@ -177,6 +185,83 @@ crystal run examples/hello.cr -- \
 | `--click NODE_ID` | Queue a click before rendering; repeatable |
 | `--advance SECONDS` | Fast-forward all registered springs by N seconds |
 | `-h`, `--help` | Show CLI help |
+
+## Fonts
+
+Real fonts are opt-in at runtime. With no registered font, Crune uses the
+original 5×7 bitmap font exactly as before.
+
+```crystal
+font = Crune::Fonts.register("inter", "assets/fonts/InterVariable.ttf")
+Crune::Fonts.default = "inter"
+
+title = Crune::Text.new(
+  id: "title",
+  text: "Real fonts in Crystal",
+  font_family: "inter",
+  font_size: 32,
+)
+```
+
+The same keywords are available on `Box`, `Text`, and `Button`. At the style
+level they appear as:
+
+```crystal
+style.font_family # => "default"
+style.font_size   # => nil, or an explicit pixel size
+```
+
+- `font_family` is resolved through the process-global `Fonts` registry.
+- If `font_size` is nil, Crune derives it as `font_scale * 8` when a real font
+  is active.
+- `Fonts.default = "inter"` (or registering a font under `"default"`) makes that
+  font the fallback for unknown families.
+- When no font resolves, layout measurement and rendering use `BitmapFont`
+  unchanged.
+- Any TTF or OTF accepted by FreeType can be loaded at runtime with
+  `Crune::Font` / `Crune::Fonts`. Inter is only the reference asset.
+
+Metrics are exposed directly on loaded fonts:
+
+```crystal
+font.measure_width("Hello", 24)
+font.measure_height("Hello", 24)
+font.line_height(24)
+font.ascent(24)
+
+font.each_glyph_run("Hello", 24, origin_x: 10.0, baseline_y: 30.0) do |x, y, w, h, alpha|
+  # Pixel-aligned antialiased glyph coverage run.
+end
+```
+
+Glyph bitmaps and size metrics are cached per face. Text layout and rendering
+share a single `TextMetrics` / `TextPainter` path, so JSON bounds and rasterized
+glyphs agree in both renderers. `FT_Get_Kerning` is used where a font provides
+legacy kern pairs; fonts that store kerning only in GPOS (including Inter 4.1)
+fall back to unkerned advances.
+
+The bundled font assets are in `assets/fonts/` (`InterVariable.ttf`, its
+`OFL.txt`, and provenance notes).
+
+### Typography example
+
+```sh
+crystal run examples/fonts.cr -- \
+  --headless \
+  --screenshot fonts.png \
+  --dump-tree fonts.json
+```
+
+![Inter typography through the headless renderer](fonts.png)
+
+The calculator example also uses Inter. It supports the same headless and
+windowed modes:
+
+```sh
+crystal run examples/calculator.cr -- --headless --screenshot calculator.png
+```
+
+![Calculator using Inter](calculator.png)
 
 ## Build a counter
 
@@ -294,7 +379,7 @@ Every node in `tree.json` has the following shape:
     "focused": true,
     "pressed": false
   },
-  "frame": { "x": 36.0, "y": 208.0, "width": 180.0, "height": 42.0 },
+  "frame": { "x": 36.0, "y": 256.0, "width": 180.0, "height": 50.0 },
   "style": {
     "flex_direction": "row",
     "padding": 14.0,
@@ -305,7 +390,9 @@ Every node in `tree.json` has the following shape:
     "foreground": "#FFFFFF",
     "border_color": "#3B82F6",
     "border_width": 1.0,
-    "font_scale": 2
+    "font_scale": 2,
+    "font_family": "inter",
+    "font_size": 18
   },
   "children": []
 }
@@ -347,16 +434,23 @@ is driven only by `tick`/`advance_time`.
 | `src/ui/layout.cr` | `Size`, `LayoutEngine`, and the legacy `FlexLayout` |
 | `src/ui/layout/yoga_layout.cr` | Yoga tree construction, measurement callbacks, absolute frame copy, and recursive cleanup |
 | `src/bindings/lib_yoga.cr` | C FFI to `libyogacore` |
+| `src/bindings/lib_freetype.cr` | Minimal public-prefix C FFI to FreeType 2 |
+| `src/ui/font.cr` | Runtime font face, metrics/glyph caches, UTF-8 glyph runs, kerning |
+| `src/ui/fonts.cr` | Process-global named font registry and fallback resolution |
+| `src/ui/text_metrics.cr` | Font-aware measurement with BitmapFont fallback |
+| `src/ui/text_painter.cr` | Shared text positioning and glyph-run emission |
 | `src/ui/window/glfw_window.cr` | GLFW FFI, window lifecycle, callbacks, native handles, input records |
 | `src/ui/renderer.cr` | `Renderer`, `Frame`, PNG output, and `SoftwareRenderer` |
-| `src/ui/renderer/quad_builder.cr` | Tree-to-colored-quads expansion, including borders and bitmap glyphs |
+| `src/ui/renderer/quad_builder.cr` | Tree-to-colored-quads expansion, including borders and antialiased glyph runs |
 | `src/ui/renderer/wgpu_renderer.cr` | Offscreen/surface GPU targets, WGSL quad pipeline, readback, swapchain resize |
 | `src/ui/events.cr` | OS-independent events and FIFO `EventQueue` |
 | `src/ui/spring.cr` | Deterministic damped spring |
 | `src/ui/app.cr` | Headless shell + windowed input loop, event bridge, animation clock, PNG/JSON export |
-| `src/ui/bitmap_font.cr` | Shared text measurement and 5x7 glyphs |
+| `src/ui/bitmap_font.cr` | Legacy 5×7 text measurement and glyph fallback |
+| `assets/fonts/InterVariable.ttf` | Inter 4.1 variable reference font (SIL OFL 1.1) |
 | `scripts/install_yoga.sh` | Installs `libyogacore` via apt or CMake |
 | `scripts/install_glfw.sh` | Installs GLFW 3.4 development files |
+| `scripts/install_freetype.sh` | Installs FreeType 2 development files |
 
 ### Yoga layout
 
@@ -367,8 +461,9 @@ walks the Yoga tree accumulating parent offsets into absolute `Rect`s. The
 temporary Yoga tree is always released with `YGNodeFreeRecursive` in an `ensure`
 block, and measurement-context allocations are freed in the same block.
 
-Because layout and rendering both use the shared 5x7 font metrics, the JSON
-bounds and rendered glyphs agree.
+`TextMetrics` uses the same resolved font and cached FreeType metrics as the
+renderers, so JSON bounds and rasterized glyphs agree. Without a registered font,
+the exact 5×7 bitmap measurements remain in effect.
 
 ### GPU rendering
 
@@ -377,7 +472,8 @@ bounds and rendered glyphs agree.
 1. Create a headless `WGPU::Instance`, surface-compatible adapter, and device.
 2. For windows, create a `WGPUSurface` from the GLFW native handle, configure
    it with the preferred format and current framebuffer size.
-3. Expand the tree into quads (backgrounds, borders, focus rings, glyph pixels).
+3. Expand the tree into quads (backgrounds, borders, focus rings, and
+   antialiased glyph alpha runs).
 4. Render into either the live surface texture or an offscreen
    `RGBA8Unorm` texture.
 5. Windowed: present the surface. Headless: copy into a `MapRead | CopyDst`
@@ -391,8 +487,10 @@ The target texture, pipeline, and device are cached between frames. Call
 
 - Borders are rendered as colored quads; rounded-corner clipping is not exposed
   by `Style` yet.
-- The bundled font is a monospaced 5x7 placeholder that folds lowercase to
-  uppercase.
+- The 5×7 bitmap font remains as the no-font fallback; it is no longer the only
+  text backend.
+- FreeType's `FT_Get_Kerning` reads legacy kern tables. Fonts with only GPOS
+  kerning (including Inter 4.1) render with unkerned advances.
 - Windowed presentation was exercised on Linux/X11 and Wayland; Cocoa/Metal
   and Win32 native-handle paths are implemented behind compile-time platform
   gates but were not run on this host.
@@ -405,12 +503,13 @@ The target texture, pipeline, and device are cached between frames. Call
 crystal spec
 ```
 
-The 38 specs cover layout arithmetic, Yoga flex-grow/margins, nested intrinsic
+The 56 specs cover layout arithmetic, Yoga flex-grow/margins, nested intrinsic
 sizes, JSON serialization/deserialization, event-queue ordering, scripted
 clicks/hover/keys, viewport resizing, hit testing, software PNG output,
-deterministic spring time travel, and GPU offscreen readback at the button
-rectangle from `tree.json` (including a viewport whose row stride requires
-staging-buffer padding).
+deterministic spring time travel, GPU offscreen readback, FreeType face loading,
+font metric scaling, missing-glyph handling, legacy-table kerning, bitmap
+fallback parity, font-aware layout, and font rendering through both software and
+wgpu paths.
 
 Desktop behavior was additionally exercised by launching the real GLFW window,
 clicking the button with X11 input, pressing Enter after focus, resizing the

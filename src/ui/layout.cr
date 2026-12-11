@@ -1,5 +1,6 @@
 require "./node"
 require "./bitmap_font"
+require "./text_metrics"
 
 module Crune
   struct Size
@@ -89,7 +90,7 @@ module Crune
       padding = node.style.padding
       case node
       when Text, Button
-        BitmapFont.width(node.label, node.style.font_scale) + padding * 2.0
+        TextMetrics.width(node.label, node.style) + padding * 2.0
       else
         container_intrinsic_width(node, available_height)
       end
@@ -128,7 +129,7 @@ module Crune
       padding = node.style.padding
       case node
       when Text, Button
-        BitmapFont.height(node.label, node.style.font_scale) + padding * 2.0
+        TextMetrics.height(node.label, node.style) + padding * 2.0
       else
         container_natural_height(node, available_width)
       end
