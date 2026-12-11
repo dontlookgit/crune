@@ -6,6 +6,7 @@ require "./layout/yoga_layout"
 require "./renderer"
 require "./renderer/wgpu_renderer"
 require "./window/glfw_window"
+require "./theme"
 
 module Crune
   class NodeNotFoundError < Exception
@@ -47,11 +48,18 @@ module Crune
     getter layout_engine : LayoutEngine
     getter renderer : Renderer
     getter time : Time::Span
+    property title : String = "Crune"
+    getter theme : Theme = Theme.dark
 
     @springs = Hash(String, Spring).new
     @frame_handlers = [] of Proc(Nil)
+    @key_handlers = [] of Proc(KeyPress, Nil)
     @window_hover_id : String?
     @window_pressed_id : String?
+    @focused_node_id : String?
+    @clipboard_text : String = ""
+    @clipboard_window : GlfwWindow?
+    @window : GlfwWindow?
 
     def initialize(
       @root : Node,
@@ -68,6 +76,9 @@ module Crune
       @time = Time::Span.zero
       @window_hover_id = nil
       @window_pressed_id = nil
+      @focused_node_id = nil
+      @clipboard_window = nil
+      @window = nil
       validate_tree!
       layout!
     end
@@ -94,6 +105,7 @@ module Crune
     def hit_test(x : Float64, y : Float64, *, interactive_only : Bool = false) : Node?
       target = nil
       @root.each_node do |node|
+        next unless clip_contains?(node, x, y)
         if node.frame.contains?(x, y) && (!interactive_only || node.interactive?)
           target = node
         end
@@ -107,6 +119,16 @@ module Crune
 
     def find_node(id : String) : Node?
       @root.find(id)
+    end
+
+    getter focused_node_id : String?
+
+    # Register a global key handler. Handlers run before focused-node dispatch.
+    def on_key(&handler : KeyPress -> _) : Nil
+      @key_handlers << ->(event : KeyPress) {
+        handler.call(event)
+        nil
+      }
     end
 
     # Enqueue a click. Events are drained by `tick` or `advance_time`, matching
@@ -126,12 +148,35 @@ module Crune
       @events.enqueue(KeyPress.new(key, modifiers, node_id))
     end
 
+    # Queue text insertion into a TextInput. The event is applied on tick.
+    def type_text(node_id : String, text : String) : Nil
+      target = node(node_id)
+      unless target.role == "text_input"
+        raise ArgumentError.new("node #{node_id.inspect} is not a text input")
+      end
+      @events.enqueue(TypeText.new(text, node_id))
+    end
+
+    # Queue a scroll offset change. Positive `dy` reveals content further down.
+    def scroll(node_id : String, dy : Float64, dx : Float64 = 0.0) : Nil
+      target = node(node_id)
+      unless target.scrollable?
+        raise ArgumentError.new("node #{node_id.inspect} is not scrollable")
+      end
+      @events.enqueue(Scroll.new(node_id, dx, dy))
+    end
+
+    def scroll(node_id : String, dy : Number, dx : Number = 0) : Nil
+      scroll(node_id, dy.to_f64, dx.to_f64)
+    end
+
     # Immediately move accessibility focus. Normally clicking or a targeted key
     # event does this for you.
     def focus(node_id : String) : Nil
       target = node(node_id)
       clear_focus
       target.state.focused = true
+      @focused_node_id = target.id
     end
 
     # Drain events and advance animations by one deterministic frame.
@@ -141,6 +186,7 @@ module Crune
       process_events
       advance_springs(delta.total_seconds)
       @time += delta
+      advance_node_time
       emit_frame
       layout!
     end
@@ -159,6 +205,7 @@ module Crune
         remaining -= step
       end
       @time += duration
+      advance_node_time
       emit_frame
       layout!
     end
@@ -207,8 +254,29 @@ module Crune
       }
     end
 
+    # Assigning a theme remaps the standard tokens immediately.
+    def theme=(theme : Theme) : Theme
+      apply_theme(theme)
+    end
+
     def layout! : Nil
       @layout_engine.layout(@root, @viewport)
+      @root.each_node(&.post_layout)
+      @root.apply_clip
+    end
+
+    # Remap standard theme token colors across the current tree. Custom colors
+    # that are not one of the previous theme's tokens are preserved.
+    def apply_theme(theme : Theme) : Theme
+      previous = @theme
+      @root.each_node do |node|
+        style = node.style
+        style.background = remap_theme_color(style.background, previous, theme)
+        style.foreground = remap_theme_color(style.foreground, previous, theme) || style.foreground
+        style.border_color = remap_theme_color(style.border_color, previous, theme)
+        node.theme_changed(previous, theme)
+      end
+      @theme = theme
     end
 
     def render : Frame
@@ -227,13 +295,13 @@ module Crune
     # The renderer must be a `WgpuRenderer`; software rendering remains the
     # headless fallback. Width/height default to the app's current viewport.
     def run_windowed(
-      title : String = "Crune",
+      title : String? = nil,
       width : Int32? = nil,
       height : Int32? = nil,
       *,
       target_fps : Int32 = 60,
     ) : Nil
-      window = GlfwWindow.new(title, width || self.width, height || self.height)
+      window = GlfwWindow.new(title || @title, width || self.width, height || self.height)
       begin
         run_windowed(window, target_fps: target_fps)
       ensure
@@ -251,14 +319,18 @@ module Crune
         raise ArgumentError.new("windowed mode requires Crune::WgpuRenderer; use --headless with SoftwareRenderer")
       end
 
-      initial_width, initial_height = window.framebuffer_size
-      resize_to(initial_width, initial_height)
+      @window = window
+      @clipboard_window = window
+      logical_width = window.window_width
+      logical_height = window.window_height
+      resize_to(logical_width, logical_height)
       gpu.attach_window(window)
 
       window.on_resize = ->(width : Int32, height : Int32) {
+        window.refresh_sizes
         if width > 0 && height > 0
-          resize_to(width, height)
-          gpu.resize_surface(width, height)
+          resize_to(window.window_width, window.window_height)
+          gpu.resize_surface(width, height, window.content_scale)
         end
         nil
       }
@@ -272,6 +344,14 @@ module Crune
       }
       window.on_key = ->(event : GlfwKeyEvent) {
         bridge_key(event)
+        nil
+      }
+      window.on_char = ->(text : String) {
+        bridge_char(text)
+        nil
+      }
+      window.on_scroll = ->(x_offset : Float64, y_offset : Float64) {
+        bridge_scroll(window, x_offset, y_offset)
         nil
       }
 
@@ -289,10 +369,12 @@ module Crune
         window.poll_events
         window.refresh_sizes
         frame_width, frame_height = window.framebuffer_size
-        if frame_width > 0 && frame_height > 0 &&
-           (frame_width != self.width || frame_height != self.height)
-          resize_to(frame_width, frame_height)
-          gpu.resize_surface(frame_width, frame_height)
+        if frame_width > 0 && frame_height > 0
+          gpu.resize_surface(frame_width, frame_height, window.content_scale)
+        end
+        if window.window_width > 0 && window.window_height > 0 &&
+           (window.window_width != self.width || window.window_height != self.height)
+          resize_to(window.window_width, window.window_height)
         end
 
         now = Time.monotonic
@@ -312,8 +394,13 @@ module Crune
       window.on_cursor_pos = nil
       window.on_mouse_button = nil
       window.on_key = nil
+      window.on_char = nil
+      window.on_scroll = nil
       @window_hover_id = nil
       @window_pressed_id = nil
+      @focused_node_id = nil
+      @window = nil
+      @clipboard_window = nil
       @renderer.as?(WgpuRenderer).try &.detach_surface
     end
 
@@ -363,6 +450,23 @@ module Crune
       @events.enqueue(KeyPress.new(key, GlfwWindow.modifier_names(event.mods)))
     end
 
+    private def remap_theme_color(color : Color?, old_theme : Theme, new_theme : Theme) : Color?
+      return nil unless color
+      return new_theme.background if color == old_theme.background
+      return new_theme.surface if color == old_theme.surface
+      return new_theme.surface_hover if color == old_theme.surface_hover
+      return new_theme.border if color == old_theme.border
+      return new_theme.primary if color == old_theme.primary
+      return new_theme.text if color == old_theme.text
+      return new_theme.text_muted if color == old_theme.text_muted
+      color
+    end
+
+    private def clip_contains?(node : Node, x : Float64, y : Float64) : Bool
+      clip = node.clip
+      clip.nil? || clip.contains?(x, y)
+    end
+
     private def validate_tree! : Nil
       ids = Set(String).new
       @root.each_node do |node|
@@ -380,6 +484,10 @@ module Crune
           apply_hover(event.node_id.try { |id| node(id) })
         when KeyPress
           dispatch_key(event)
+        when Scroll
+          scroll_target(event.node_id.not_nil!).scroll_by(event.dx, event.dy)
+        when TypeText
+          dispatch_type_text(event)
         else
           raise "unsupported event #{event.class}"
         end
@@ -387,6 +495,13 @@ module Crune
     end
 
     private def dispatch_key(event : KeyPress) : Nil
+      @key_handlers.each &.call(event)
+
+      if event.key.downcase == "tab"
+        cycle_focus(backward: modifier_pressed?(event, "shift"))
+        return
+      end
+
       target =
         if node_id = event.node_id
           node(node_id)
@@ -395,8 +510,102 @@ module Crune
         end
       return unless target
 
+      if target.role == "text_input" && handle_clipboard_shortcut(target, event)
+        return
+      end
+
       target.perform_key(event)
       activate(target) if target.role == "button" && activation_key?(event.key)
+    end
+
+    private def dispatch_type_text(event : TypeText) : Nil
+      target = event.node_id.try { |id| node(id) } || focused_node
+      return unless target
+      return unless target.role == "text_input"
+
+      focus(target.id) unless target.focused?
+      target.insert_text(event.text)
+    end
+
+    private def handle_clipboard_shortcut(target : Node, event : KeyPress) : Bool
+      return false unless modifier_pressed?(event, "control", "super", "command", "cmd", "meta")
+
+      case event.key.downcase
+      when "c"
+        write_clipboard(target.input_value || "")
+        true
+      when "v"
+        target.insert_text(read_clipboard)
+        true
+      else
+        false
+      end
+    end
+
+    private def modifier_pressed?(event : KeyPress, *names : String) : Bool
+      event.modifiers.any? { |modifier| names.includes?(modifier.downcase) }
+    end
+
+    private def read_clipboard : String
+      if window = @clipboard_window
+        window.clipboard_text
+      else
+        @clipboard_text
+      end
+    end
+
+    private def write_clipboard(text : String) : Nil
+      if window = @clipboard_window
+        window.clipboard_text = text
+      else
+        @clipboard_text = text
+      end
+    end
+
+    private def bridge_char(text : String) : Nil
+      return if text.empty?
+      return unless focused = focused_node
+      return unless focused.role == "text_input"
+      @events.enqueue(TypeText.new(text, focused.id))
+    end
+
+    private def bridge_scroll(window : GlfwWindow, x_offset : Float64, y_offset : Float64) : Nil
+      x, y = window.cursor_position
+      target = scroll_target_at(x, y)
+      return unless target
+
+      @events.enqueue(Scroll.new(target.id, -x_offset * 40.0, -y_offset * 40.0))
+    end
+
+    private def scroll_target_at(x : Float64, y : Float64) : Node?
+      target = nil
+      @root.each_node do |node|
+        if node.scrollable? && clip_contains?(node, x, y) && node.frame.contains?(x, y)
+          target = node
+        end
+      end
+      target
+    end
+
+    private def scroll_target(node_id : String) : Node
+      target = node(node_id)
+      raise ArgumentError.new("node #{node_id.inspect} is not scrollable") unless target.scrollable?
+      target
+    end
+
+    private def cycle_focus(*, backward : Bool = false) : Nil
+      candidates = [] of Node
+      @root.each_node { |node| candidates << node if node.focusable? }
+      return if candidates.empty?
+
+      current = focused_node
+      index = current ? candidates.index { |node| node.same?(current) } : nil
+      if index.nil?
+        focus(candidates[backward ? -1 : 0].id)
+      else
+        delta = backward ? -1 : 1
+        focus(candidates[(index + delta) % candidates.size].id)
+      end
     end
 
     private def activation_key?(key : String) : Bool
@@ -404,8 +613,7 @@ module Crune
     end
 
     private def activate(target : Node) : Nil
-      clear_focus
-      target.state.focused = true
+      focus(target.id)
       target.state.pressed = true
       begin
         target.perform_click
@@ -421,13 +629,22 @@ module Crune
 
     private def clear_focus : Nil
       @root.each_node { |node| node.state.focused = false }
+      @focused_node_id = nil
     end
 
     private def focused_node : Node?
+      if id = @focused_node_id
+        target = @root.find(id)
+        return target if target
+      end
       @root.each_node do |node|
         return node if node.state.focused
       end
       nil
+    end
+
+    private def advance_node_time : Nil
+      @root.each_node { |node| node.advance_time(@time) }
     end
 
     private def advance_springs(seconds : Float64) : Nil

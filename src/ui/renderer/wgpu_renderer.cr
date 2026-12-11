@@ -82,6 +82,11 @@ module Crune
       end
     end
 
+    private record DrawRange,
+      first_vertex : Int32,
+      vertex_count : Int32,
+      clip : Rect?
+
     getter background : Color
     getter adapter_description : String?
     getter? initialized : Bool
@@ -89,6 +94,7 @@ module Crune
     getter surface_width : Int32
     getter surface_height : Int32
     getter surface_frames_presented : Int32
+    property pixel_scale : Float64
 
     @device : WGPU::Device?
     @adapter : WGPU::Adapter?
@@ -112,20 +118,22 @@ module Crune
       @surface_width = 0
       @surface_height = 0
       @surface_frames_presented = 0
+      @pixel_scale = 1.0
     end
 
     # Render a frame to the cached offscreen texture and read it back.
     def render(root : Node, viewport : Size) : Frame
-      width = viewport.width.round.to_i
-      height = viewport.height.round.to_i
+      factor = @pixel_scale > 0.0 ? @pixel_scale : 1.0
+      width = (viewport.width * factor).round.to_i
+      height = (viewport.height * factor).round.to_i
       if width < 1 || height < 1
         raise ArgumentError.new("viewport must be at least 1x1, got #{width}x#{height}")
       end
 
       device, pipeline, bind_group_layout = ensure_offscreen_gpu
       target_texture, target_view = ensure_target(device, width, height)
-      vertices = build_vertices(QuadBuilder.build(root), linearize: false)
-      submit_quad_pass(device, target_view, pipeline, bind_group_layout, width, height, vertices, linearize: false)
+      vertices, ranges = build_batch(QuadBuilder.build(root, factor), linearize: false)
+      submit_quad_pass(device, target_view, pipeline, bind_group_layout, width, height, vertices, ranges, linearize: false)
 
       staging = device.create_buffer(
         aligned_bytes_per_row(width) * height,
@@ -178,6 +186,7 @@ module Crune
         width = Math.max(1, width)
         height = Math.max(1, height)
         surface.configure(device, format, width, height)
+        @pixel_scale = window.content_scale > 0.0 ? window.content_scale : 1.0
 
         pipeline, bind_group_layout = build_pipeline(device, format)
         @surface = surface
@@ -193,11 +202,14 @@ module Crune
       end
     end
 
-    # Reconfigure the swapchain after a window resize.
-    def resize_surface(width : Int32, height : Int32) : Nil
+    # Reconfigure the swapchain after a window resize. Dimensions are physical
+    # framebuffer pixels; `scale` maps logical Yoga coordinates to those pixels.
+    def resize_surface(width : Int32, height : Int32, scale : Float64 = @pixel_scale) : Nil
       surface = @surface
       return unless surface
       return if width < 1 || height < 1
+
+      @pixel_scale = scale if scale > 0.0
       return if width == @surface_width && height == @surface_height
 
       configure_surface(surface, width, height)
@@ -210,19 +222,24 @@ module Crune
       pipeline = @surface_pipeline || raise "GPU surface pipeline is not initialized"
       bind_group_layout = @surface_bind_group_layout.not_nil!
       device = @device.not_nil!
-      width = viewport.width.round.to_i
-      height = viewport.height.round.to_i
+      factor = @pixel_scale > 0.0 ? @pixel_scale : 1.0
+      logical_width = viewport.width
+      logical_height = viewport.height
+      return false if logical_width < 1.0 || logical_height < 1.0
+
+      width = (logical_width * factor).round.to_i
+      height = (logical_height * factor).round.to_i
       return false if width < 1 || height < 1
 
-      resize_surface(width, height) if width != @surface_width || height != @surface_height
+      resize_surface(width, height, factor) if width != @surface_width || height != @surface_height
       texture = acquire_surface_texture
       return false unless texture
 
-      vertices = build_vertices(QuadBuilder.build(root), linearize: surface_srgb?)
+      vertices, ranges = build_batch(QuadBuilder.build(root, factor), linearize: surface_srgb?)
       texture.use do |surface_texture|
         view = surface_texture.create_view
         begin
-          submit_quad_pass(device, view, pipeline, bind_group_layout, width, height, vertices, linearize: surface_srgb?)
+          submit_quad_pass(device, view, pipeline, bind_group_layout, width, height, vertices, ranges, linearize: surface_srgb?)
           surface.present
           @surface_frames_presented += 1
           true
@@ -396,6 +413,7 @@ module Crune
       width : Int32,
       height : Int32,
       vertices : Array(GpuVertex),
+      ranges : Array(DrawRange),
       linearize : Bool,
     ) : Nil
       uniform_buffer = device.create_buffer_with_data(
@@ -421,7 +439,19 @@ module Crune
                 pass.set_pipeline(pipeline)
                 pass.set_bind_group(0, bind_group)
                 pass.set_vertex_buffer(0, buffer)
-                pass.draw(vertices.size)
+                full_scissor_set = false
+                ranges.each do |range|
+                  if clip = range.clip
+                    scissor = scissor_bounds(clip, width, height)
+                    next unless scissor
+                    pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3])
+                    full_scissor_set = false
+                  elsif !full_scissor_set
+                    pass.set_scissor_rect(0, 0, width, height)
+                    full_scissor_set = true
+                  end
+                  pass.draw(range.vertex_count, first_vertex: range.first_vertex)
+                end
               end
             end
             device.queue.submit(encoder.finish)
@@ -436,10 +466,14 @@ module Crune
       end
     end
 
-    private def build_vertices(quads : Array(Quad), linearize : Bool) : Array(GpuVertex)
+    private def build_batch(quads : Array(Quad), linearize : Bool) : {Array(GpuVertex), Array(DrawRange)}
       vertices = [] of GpuVertex
+      ranges = [] of DrawRange
 
       quads.each do |quad|
+        next if quad.clip.try(&.empty?)
+
+        first_vertex = vertices.size
         x0 = quad.rect.x.to_f32
         y0 = quad.rect.y.to_f32
         x1 = quad.rect.right.to_f32
@@ -455,9 +489,26 @@ module Crune
         vertices << GpuVertex.new(x0, y0, r, g, b, a)
         vertices << GpuVertex.new(x1, y1, r, g, b, a)
         vertices << GpuVertex.new(x0, y1, r, g, b, a)
+
+        if !ranges.empty? && ranges.last.clip == quad.clip
+          previous = ranges.pop
+          ranges << DrawRange.new(previous.first_vertex, previous.vertex_count + 6, quad.clip)
+        else
+          ranges << DrawRange.new(first_vertex, 6, quad.clip)
+        end
       end
 
-      vertices
+      {vertices, ranges}
+    end
+
+    private def scissor_bounds(clip : Rect, width : Int32, height : Int32) : {Int32, Int32, Int32, Int32}?
+      x = clip.x.floor.to_i.clamp(0, width)
+      y = clip.y.floor.to_i.clamp(0, height)
+      right = clip.right.ceil.to_i.clamp(0, width)
+      bottom = clip.bottom.ceil.to_i.clamp(0, height)
+      return nil if right <= x || bottom <= y
+
+      {x, y, right - x, bottom - y}
     end
 
     private def clear_color(linearize : Bool) : {Float64, Float64, Float64, Float64}

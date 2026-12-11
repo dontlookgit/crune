@@ -110,7 +110,7 @@ module Crune
           base
         end
 
-      fill_rect(canvas, node.frame, color)
+      fill_rect(canvas, node.frame, color, node.clip)
     end
 
     private def draw_border(canvas : StumpyCore::Canvas, node : Node) : Nil
@@ -120,7 +120,7 @@ module Crune
       color = node.style.border_color
       return unless color
 
-      draw_outline(canvas, node.frame, width, color)
+      draw_outline(canvas, node.frame, width, color, node.clip)
     end
 
     private def draw_focus_ring(canvas : StumpyCore::Canvas, node : Node) : Nil
@@ -131,23 +131,33 @@ module Crune
       inset = Rect.new(inset.x + 3.0, inset.y + 3.0, inset.width - 6.0, inset.height - 6.0)
       return if inset.empty?
 
-      draw_outline(canvas, inset, 2, outline)
+      draw_outline(canvas, inset, 2, outline, node.clip)
     end
 
     private def draw_label(canvas : StumpyCore::Canvas, node : Node) : Nil
-      return unless node.role == "text" || node.role == "button"
-      return if node.label.empty?
+      return unless node.role.in?("text", "button", "text_input")
 
+      text = node.text_for_render
+      color = node.text_color_for_render
+      text_clip = node.role == "text_input" ? node.clip.try { |rect| rect.intersect(node.frame) } || node.frame : node.clip
       handled = TextPainter.each_glyph_run(node) do |x, y, width, height, alpha|
-        fill_pixel_rect(canvas, x, y, width, height, node.style.foreground.with_alpha(alpha))
+        fill_pixel_rect(canvas, x, y, width, height, color.with_alpha(alpha), text_clip)
       end
-      return if handled
 
+      unless handled
+        draw_bitmap_label(canvas, node, text, color, text_clip) unless text.empty?
+      end
+
+      if caret = node.caret_rect(1.0)
+        fill_rect(canvas, caret, node.style.foreground, text_clip)
+      end
+    end
+
+    private def draw_bitmap_label(canvas : StumpyCore::Canvas, node : Node, text : String, color : Color, clip : Rect?) : Nil
       scale = node.style.font_scale
-      lines = BitmapFont.lines(node.label)
-      text_width = BitmapFont.width(node.label, scale)
-      text_height = BitmapFont.height(node.label, scale)
-      color = node.style.foreground
+      lines = BitmapFont.lines(text)
+      text_width = BitmapFont.width(text, scale)
+      text_height = BitmapFont.height(text, scale)
 
       if node.role == "button"
         start_x = node.frame.x + (node.frame.width - text_width) / 2.0
@@ -156,13 +166,13 @@ module Crune
           line_width = BitmapFont.line_width(line, scale)
           x = start_x + (text_width - line_width) / 2.0
           y = start_y + index * BitmapFont.line_advance(scale)
-          draw_text_line(canvas, line, x, y, scale, color)
+          draw_text_line(canvas, line, x, y, scale, color, clip)
         end
       else
         x = node.frame.x + node.style.padding
         y = node.frame.y + node.style.padding
         lines.each_with_index do |line, index|
-          draw_text_line(canvas, line, x, y + index * BitmapFont.line_advance(scale), scale, color)
+          draw_text_line(canvas, line, x, y + index * BitmapFont.line_advance(scale), scale, color, clip)
         end
       end
     end
@@ -174,6 +184,7 @@ module Crune
       y : Float64,
       scale : Int32,
       color : Color,
+      clip : Rect?,
     ) : Nil
       cursor_x = x.round.to_i
       top = y.round.to_i
@@ -187,36 +198,44 @@ module Crune
 
             pixel_x = cursor_x + column_index * scale
             pixel_y = top + row_index * scale
-            fill_pixel_block(canvas, pixel_x, pixel_y, scale, scale, color)
+            fill_pixel_block(canvas, pixel_x, pixel_y, scale, scale, color, clip)
           end
         end
         cursor_x += advance
       end
     end
 
-    private def draw_outline(canvas : StumpyCore::Canvas, rect : Rect, thickness : Int32, color : Color) : Nil
+    private def draw_outline(canvas : StumpyCore::Canvas, rect : Rect, thickness : Int32, color : Color, clip : Rect?) : Nil
       left, top, right, bottom = pixel_bounds(rect)
       return if right <= left || bottom <= top
 
       thickness = Math.min(thickness, Math.min(right - left, bottom - top))
-      fill_pixel_rect(canvas, left, top, right - left, thickness, color)
-      fill_pixel_rect(canvas, left, bottom - thickness, right - left, thickness, color)
-      fill_pixel_rect(canvas, left, top + thickness, thickness, bottom - top - thickness * 2, color)
-      fill_pixel_rect(canvas, right - thickness, top + thickness, thickness, bottom - top - thickness * 2, color)
+      fill_pixel_rect(canvas, left, top, right - left, thickness, color, clip)
+      fill_pixel_rect(canvas, left, bottom - thickness, right - left, thickness, color, clip)
+      fill_pixel_rect(canvas, left, top + thickness, thickness, bottom - top - thickness * 2, color, clip)
+      fill_pixel_rect(canvas, right - thickness, top + thickness, thickness, bottom - top - thickness * 2, color, clip)
     end
 
-    private def fill_rect(canvas : StumpyCore::Canvas, rect : Rect, color : Color) : Nil
+    private def fill_rect(canvas : StumpyCore::Canvas, rect : Rect, color : Color, clip : Rect? = nil) : Nil
       left, top, right, bottom = pixel_bounds(rect)
-      fill_pixel_rect(canvas, left, top, right - left, bottom - top, color)
+      fill_pixel_rect(canvas, left, top, right - left, bottom - top, color, clip)
     end
 
-    private def fill_pixel_rect(canvas : StumpyCore::Canvas, x : Int32, y : Int32, width : Int32, height : Int32, color : Color) : Nil
+    private def fill_pixel_rect(canvas : StumpyCore::Canvas, x : Int32, y : Int32, width : Int32, height : Int32, color : Color, clip : Rect? = nil) : Nil
       return if width <= 0 || height <= 0
 
       clipped_left = Math.max(x, 0)
       clipped_top = Math.max(y, 0)
       clipped_right = Math.min(x + width, canvas.width)
       clipped_bottom = Math.min(y + height, canvas.height)
+
+      if clip
+        clip_left, clip_top, clip_right, clip_bottom = pixel_bounds(clip)
+        clipped_left = Math.max(clipped_left, clip_left)
+        clipped_top = Math.max(clipped_top, clip_top)
+        clipped_right = Math.min(clipped_right, clip_right)
+        clipped_bottom = Math.min(clipped_bottom, clip_bottom)
+      end
       return if clipped_right <= clipped_left || clipped_bottom <= clipped_top
 
       source = rgba(color)
@@ -227,8 +246,8 @@ module Crune
       end
     end
 
-    private def fill_pixel_block(canvas : StumpyCore::Canvas, x : Int32, y : Int32, width : Int32, height : Int32, color : Color) : Nil
-      fill_pixel_rect(canvas, x, y, width, height, color)
+    private def fill_pixel_block(canvas : StumpyCore::Canvas, x : Int32, y : Int32, width : Int32, height : Int32, color : Color, clip : Rect? = nil) : Nil
+      fill_pixel_rect(canvas, x, y, width, height, color, clip)
     end
 
     private def pixel_bounds(rect : Rect) : {Int32, Int32, Int32, Int32}

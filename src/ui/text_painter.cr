@@ -2,33 +2,44 @@ require "./bitmap_font"
 require "./text_metrics"
 
 module Crune
-  # Shared positioning logic for real-font glyph runs. Returns false when no
-  # font is registered for the node style, allowing renderers to keep the
-  # original 5x7 bitmap path.
+  # Shared positioning logic for real-font glyph runs. Coordinates are emitted
+  # in render-target pixels: layout coordinates are scaled by `scale` and glyphs
+  # are rasterized at the resulting physical pixel size. This keeps Yoga in
+  # logical pixels while text stays sharp on HiDPI framebuffers.
+  #
+  # Returns false when no font resolves for the node style, allowing renderers
+  # to keep the original 5x7 bitmap fallback.
   module TextPainter
-    def self.each_glyph_run(node : Node, &) : Bool
-      return false unless node.role == "text" || node.role == "button"
+    def self.each_glyph_run(node : Node, scale : Float64 = 1.0, &) : Bool
+      return false unless node.role.in?("text", "button", "text_input")
 
       font = TextMetrics.font_for(node.style)
       return false unless font
 
+      factor = scale > 0.0 ? scale : 1.0
       style = node.style
-      size = TextMetrics.pixel_size(style)
-      lines = BitmapFont.lines(node.label)
+      size = Math.max(1, (TextMetrics.pixel_size(style) * factor).round.to_i)
+      text = node.text_for_render
+      lines = BitmapFont.lines(text)
       line_height = font.line_height(size)
-      block_width = font.measure_width(node.label, size)
+      block_width = font.measure_width(text, size)
       block_height = lines.size.to_f64 * line_height
+      frame_x = node.frame.x * factor
+      frame_y = node.frame.y * factor
+      frame_width = node.frame.width * factor
+      frame_height = node.frame.height * factor
+      padding = style.padding * factor
 
       start_x, start_y =
         if node.role == "button"
           {
-            node.frame.x + (node.frame.width - block_width) / 2.0,
-            node.frame.y + (node.frame.height - block_height) / 2.0,
+            frame_x + (frame_width - block_width) / 2.0,
+            frame_y + (frame_height - block_height) / 2.0,
           }
         else
           {
-            node.frame.x + style.padding,
-            node.frame.y + style.padding,
+            frame_x + padding,
+            frame_y + padding,
           }
         end
 

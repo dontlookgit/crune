@@ -20,12 +20,12 @@
     },
     "style": {
       "flex_direction": "column",
-      "padding": 36.0,
+      "padding": 24.0,
       "margin": 0.0,
-      "gap": 18.0,
+      "gap": 12.0,
       "flex_grow": 0.0,
       "background": "#0B0F17",
-      "foreground": "#111827",
+      "foreground": "#F8FAFC",
       "border_width": 0.0,
       "font_scale": 2,
       "font_family": "default"
@@ -41,10 +41,16 @@
           "pressed": false
         },
         "frame": {
-          "x": 36.0,
-          "y": 36.0,
-          "width": 568.0,
+          "x": 24.0,
+          "y": 24.0,
+          "width": 592.0,
           "height": 36.0
+        },
+        "clip": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 640.0,
+          "height": 480.0
         },
         "style": {
           "flex_direction": "row",
@@ -70,10 +76,16 @@
           "pressed": false
         },
         "frame": {
-          "x": 36.0,
-          "y": 90.0,
-          "width": 568.0,
+          "x": 24.0,
+          "y": 72.0,
+          "width": 592.0,
           "height": 16.0
+        },
+        "clip": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 640.0,
+          "height": 480.0
         },
         "style": {
           "flex_direction": "row",
@@ -90,7 +102,7 @@
         "children": []
       },
       {
-        "id": "count-card",
+        "id": "column-1",
         "role": "container",
         "label": "",
         "state": {
@@ -99,10 +111,16 @@
           "pressed": false
         },
         "frame": {
-          "x": 36.0,
-          "y": 124.0,
-          "width": 568.0,
+          "x": 24.0,
+          "y": 100.0,
+          "width": 592.0,
           "height": 114.0
+        },
+        "clip": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 640.0,
+          "height": 480.0
         },
         "style": {
           "flex_direction": "column",
@@ -111,7 +129,7 @@
           "gap": 8.0,
           "flex_grow": 0.0,
           "background": "#151B26",
-          "foreground": "#111827",
+          "foreground": "#F8FAFC",
           "border_color": "#2A3445",
           "border_width": 1.0,
           "font_scale": 2,
@@ -128,10 +146,16 @@
               "pressed": false
             },
             "frame": {
-              "x": 56.0,
-              "y": 144.0,
-              "width": 528.0,
+              "x": 44.0,
+              "y": 120.0,
+              "width": 552.0,
               "height": 13.0
+            },
+            "clip": {
+              "x": 24.0,
+              "y": 100.0,
+              "width": 592.0,
+              "height": 114.0
             },
             "style": {
               "flex_direction": "row",
@@ -150,17 +174,23 @@
           {
             "id": "count",
             "role": "text",
-            "label": "0",
+            "label": "2",
             "state": {
               "hovered": false,
               "focused": false,
               "pressed": false
             },
             "frame": {
-              "x": 56.0,
-              "y": 165.0,
-              "width": 528.0,
+              "x": 44.0,
+              "y": 141.0,
+              "width": 552.0,
               "height": 53.0
+            },
+            "clip": {
+              "x": 24.0,
+              "y": 100.0,
+              "width": 592.0,
+              "height": 114.0
             },
             "style": {
               "flex_direction": "row",
@@ -184,14 +214,20 @@
         "label": "Increment",
         "state": {
           "hovered": false,
-          "focused": false,
+          "focused": true,
           "pressed": false
         },
         "frame": {
-          "x": 36.0,
-          "y": 256.0,
+          "x": 24.0,
+          "y": 226.0,
           "width": 180.0,
           "height": 50.0
+        },
+        "clip": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 640.0,
+          "height": 480.0
         },
         "style": {
           "flex_direction": "row",
@@ -213,17 +249,23 @@
       {
         "id": "hint",
         "role": "text",
-        "label": "Drive me with app.click(\"increment\") and app.tick",
+        "label": "Incremented to 2",
         "state": {
           "hovered": false,
           "focused": false,
           "pressed": false
         },
         "frame": {
-          "x": 36.0,
-          "y": 324.0,
-          "width": 568.0,
+          "x": 24.0,
+          "y": 288.0,
+          "width": 592.0,
           "height": 15.0
+        },
+        "clip": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 640.0,
+          "height": 480.0
         },
         "style": {
           "flex_direction": "row",

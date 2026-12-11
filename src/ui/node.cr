@@ -4,6 +4,10 @@ require "./events"
 module Crune
   # A small, renderer-independent 8-bit RGBA color.
   struct Color
+    WHITE       = Color.new(255, 255, 255)
+    BLACK       = Color.new(0, 0, 0)
+    TRANSPARENT = Color.new(0, 0, 0, 0)
+
     getter r : UInt8
     getter g : UInt8
     getter b : UInt8
@@ -107,6 +111,18 @@ module Crune
 
     def empty? : Bool
       width <= 0.0 || height <= 0.0
+    end
+
+    # Intersection with another optional clip rectangle, clamped to non-negative
+    # extents. A non-overlapping intersection has zero width or height.
+    def intersect(other : Rect?) : Rect
+      return self unless other
+
+      left = Math.max(x, other.x)
+      top = Math.max(y, other.y)
+      right = Math.min(self.right, other.right)
+      bottom = Math.min(self.bottom, other.bottom)
+      Rect.new(left, top, Math.max(0.0, right - left), Math.max(0.0, bottom - top))
     end
 
     def to_s(io : IO) : Nil
@@ -254,6 +270,14 @@ module Crune
     property state : NodeState
     property style : Style
     property frame : Rect
+    # Painted/hit-tested clip inherited from ancestor containers, in logical
+    # layout coordinates. Recomputed after every layout pass.
+    property clip : Rect?
+    # Optional scroll metadata for agent inspection.
+    property scroll_offset_x : Float64?
+    property scroll_offset_y : Float64?
+    property content_width : Float64?
+    property content_height : Float64?
     getter children : Array(Node)
     getter parent : Node?
 
@@ -266,6 +290,11 @@ module Crune
 
       @state = NodeState.new
       @frame = Rect.new
+      @clip = nil
+      @scroll_offset_x = nil
+      @scroll_offset_y = nil
+      @content_width = nil
+      @content_height = nil
       @children = [] of Node
       @parent = nil
       @on_click = nil
@@ -366,9 +395,71 @@ module Crune
       count
     end
 
-    # True for nodes that should receive pointer/keyboard interaction.
+    # True for nodes that should receive pointer interaction.
     def interactive? : Bool
-      @role == "button" || !@on_click.nil?
+      @role.in?("button", "text_input") || !@on_click.nil?
+    end
+
+    # Nodes that participate in Tab/Shift+Tab focus cycling.
+    def focusable? : Bool
+      @role.in?("button", "text_input") || !@on_click.nil? || !@on_key.nil?
+    end
+
+    # Hook called by App after every layout pass, before clips are computed.
+    def post_layout : Nil
+    end
+
+    def scrollable? : Bool
+      false
+    end
+
+    def scroll_by(dx : Float64, dy : Float64) : Nil
+    end
+
+    def insert_text(text : String) : Nil
+    end
+
+    # Hook for app-level theme changes; widgets with extra theme-derived colors
+    # override this.
+    def theme_changed(old_theme : Theme, new_theme : Theme) : Nil
+    end
+
+    # Hook called when app/simulation time advances.
+    def advance_time(time : Time::Span) : Nil
+    end
+
+    # Recursively translate this node and descendants, used by ScrollView.
+    def translate(dx : Float64, dy : Float64) : Nil
+      @frame = Rect.new(@frame.x + dx, @frame.y + dy, @frame.width, @frame.height)
+      @children.each { |child| child.translate(dx, dy) }
+    end
+
+    # Compute inherited clip rectangles. Every container clips its descendants
+    # to its own frame; the root is unclipped.
+    def apply_clip(inherited : Rect? = nil) : Nil
+      @clip = inherited
+      return if @children.empty?
+
+      child_clip = inherited ? inherited.intersect(@frame) : @frame
+      @children.each { |child| child.apply_clip(child_clip) }
+    end
+
+    # Text-input integration hooks. Plain text/button nodes use their label.
+    def input_value : String?
+      nil
+    end
+
+    def text_for_render : String
+      @label
+    end
+
+    def text_color_for_render : Color
+      @style.foreground
+    end
+
+    # Cursor rectangle in render-target pixels, or nil for non-input nodes.
+    def caret_rect(scale : Float64 = 1.0) : Rect?
+      nil
     end
 
     protected def attach_to(parent : Node) : Nil
@@ -570,6 +661,12 @@ module Crune
     getter label : String
     getter state : StateSnapshot
     getter frame : Rect
+    getter clip : Rect?
+    getter value : String?
+    getter scroll_offset_x : Float64?
+    getter scroll_offset_y : Float64?
+    getter content_width : Float64?
+    getter content_height : Float64?
     getter style : StyleSnapshot
     getter children : Array(NodeSnapshot)
 
@@ -579,6 +676,12 @@ module Crune
       @label : String,
       @state : StateSnapshot,
       @frame : Rect,
+      @clip : Rect?,
+      @value : String?,
+      @scroll_offset_x : Float64?,
+      @scroll_offset_y : Float64?,
+      @content_width : Float64?,
+      @content_height : Float64?,
       @style : StyleSnapshot,
       @children : Array(NodeSnapshot),
     )
@@ -591,6 +694,12 @@ module Crune
         label: node.label,
         state: StateSnapshot.from(node.state),
         frame: node.frame,
+        clip: node.clip,
+        value: node.input_value,
+        scroll_offset_x: node.scroll_offset_x,
+        scroll_offset_y: node.scroll_offset_y,
+        content_width: node.content_width,
+        content_height: node.content_height,
         style: StyleSnapshot.from(node.style),
         children: node.children.map { |child| from(child) },
       )

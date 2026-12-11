@@ -1,7 +1,7 @@
 require "option_parser"
 require "../src/crune"
 
-# Crune demo: a desktop counter by default, or a headless agent target.
+# Crune live/headless counter, built with the block DSL.
 #
 # Windowed:
 #   crystal run examples/hello.cr
@@ -9,12 +9,17 @@ require "../src/crune"
 # Headless:
 #   crystal run examples/hello.cr -- \
 #     --headless --screenshot frame.png --dump-tree tree.json
+#
+# Scripted:
+#   crystal run examples/hello.cr -- \
+#     --headless --script examples/hello-flow.json \
+#     --screenshot frame.png --dump-tree tree.json
 
 width = 640
 height = 480
 screenshot_path : String? = nil
 tree_path : String? = nil
-clicks = [] of String
+script_path : String? = nil
 advance_seconds = 0
 headless = false
 renderer_name = "wgpu"
@@ -25,9 +30,9 @@ OptionParser.parse do |parser|
   parser.on("--renderer NAME", "Rendering backend: wgpu (default) or software") { |name| renderer_name = name.downcase }
   parser.on("--screenshot FILE", "Headless only: write the rendered frame as PNG") { |path| screenshot_path = path }
   parser.on("--dump-tree FILE", "Headless only: write the accessibility tree as JSON") { |path| tree_path = path }
+  parser.on("--script FILE", "Run deterministic flow actions before rendering") { |path| script_path = path }
   parser.on("--width PIXELS", "Window/viewport width (default: 640)") { |value| width = value.to_i }
   parser.on("--height PIXELS", "Window/viewport height (default: 480)") { |value| height = value.to_i }
-  parser.on("--click NODE_ID", "Script a click before rendering (repeatable)") { |value| clicks << value }
   parser.on("--advance SECONDS", "Fast-forward spring animations by N seconds") { |value| advance_seconds = value.to_i }
   parser.on("-h", "--help", "Show this help") do
     puts parser
@@ -44,7 +49,7 @@ end
 
 # Output-oriented scripts behave as agent/CI runs even if they forget the
 # explicit flag. With no output flags, the default is a live desktop window.
-headless_mode = headless || !screenshot_path.nil? || !tree_path.nil?
+headless_mode = headless || !screenshot_path.nil? || !tree_path.nil? || !script_path.nil?
 
 renderer =
   case renderer_name
@@ -65,91 +70,41 @@ Crune::Fonts.register("inter", inter_path)
 Crune::Fonts.default = "inter"
 
 count = 0
+count_text = nil
+hint = nil
 
-title = Crune::Text.new(
-  id: "title",
-  text: "Crune Counter",
-  font_family: "inter",
-  font_size: 30,
-  color: "#F8FAFC",
-)
+app = Crune.app("Crune Counter", width, height, renderer: renderer) do
+  text "Crune Counter", id: "title", font_family: "inter", font_size: 30
+  text "An agent-first GUI with real TTF rendering",
+    id: "subtitle", font_family: "inter", font_size: 13, color: "#94A3B8"
 
-subtitle = Crune::Text.new(
-  id: "subtitle",
-  text: "An agent-first GUI with real TTF rendering",
-  font_family: "inter",
-  font_size: 13,
-  color: "#94A3B8",
-)
+  column padding: 20.0, gap: 8.0, background: "#151B26", border: "#2A3445", border_width: 1.0 do
+    text "CURRENT COUNT", id: "count-caption", font_family: "inter", font_size: 11, color: "#94A3B8"
+    count_text = text "0", id: "count", font_family: "inter", font_size: 44, color: "#60A5FA"
+  end
 
-count_caption = Crune::Text.new(
-  id: "count-caption",
-  text: "CURRENT COUNT",
-  font_family: "inter",
-  font_size: 11,
-  color: "#94A3B8",
-)
+  button "Increment",
+    id: "increment",
+    width: 180.0,
+    font_family: "inter",
+    font_size: 18,
+    padding: 14.0,
+    border: "#3B82F6",
+    border_width: 1.0 do
+    count += 1
+    count_text.not_nil!.label = count.to_s
+    hint.not_nil!.label = "Incremented to #{count}"
+  end
 
-count_value = Crune::Text.new(
-  id: "count",
-  text: "0",
-  font_family: "inter",
-  font_size: 44,
-  color: "#60A5FA",
-)
-
-count_card = Crune::Box.new(
-  id: "count-card",
-  direction: :column,
-  padding: 20.0,
-  gap: 8.0,
-  background: "#151B26",
-  border: "#2A3445",
-  border_width: 1.0,
-)
-count_card << count_caption << count_value
-
-increment = Crune::Button.new(
-  id: "increment",
-  label: "Increment",
-  width: 180.0,
-  font_family: "inter",
-  font_size: 18,
-  padding: 14.0,
-  background: "#2563EB",
-  foreground: "#FFFFFF",
-  border: "#3B82F6",
-  border_width: 1.0,
-)
-
-hint = Crune::Text.new(
-  id: "hint",
-  text: "Drive me with app.click(\"increment\") and app.tick",
-  font_family: "inter",
-  font_size: 12,
-  color: "#64748B",
-)
-
-root = Crune::Box.new(
-  id: "root",
-  direction: :column,
-  padding: 36.0,
-  gap: 18.0,
-  background: "#0B0F17",
-)
-root << title << subtitle << count_card << increment << hint
-
-increment.on_click do
-  count += 1
-  count_value.label = count.to_s
+  hint = text "Drive me with app.click(\"increment\") and app.tick",
+    id: "hint", font_family: "inter", font_size: 12, color: "#64748B"
 end
 
-app = Crune::App.new(root, width: width, height: height, renderer: renderer)
-clicks.each { |node_id| app.click(node_id) }
-app.tick
-app.advance_time(advance_seconds.seconds) if advance_seconds > 0
-
 begin
+  app.tick
+  Crune::ScriptRunner.run(app, script_path.not_nil!) if script_path
+  app.advance_time(advance_seconds.seconds) if advance_seconds > 0
+
   if headless_mode
     if path = screenshot_path
       frame = app.screenshot(path)

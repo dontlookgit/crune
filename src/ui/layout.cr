@@ -88,9 +88,8 @@ module Crune
       end
 
       padding = node.style.padding
-      case node
-      when Text, Button
-        TextMetrics.width(node.label, node.style) + padding * 2.0
+      if node.role.in?("text", "button", "text_input")
+        TextMetrics.width(node.text_for_render, node.style) + padding * 2.0
       else
         container_intrinsic_width(node, available_height)
       end
@@ -127,9 +126,8 @@ module Crune
       end
 
       padding = node.style.padding
-      case node
-      when Text, Button
-        TextMetrics.height(node.label, node.style) + padding * 2.0
+      if node.role.in?("text", "button", "text_input")
+        TextMetrics.height(node.text_for_render, node.style) + padding * 2.0
       else
         container_natural_height(node, available_width)
       end

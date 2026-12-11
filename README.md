@@ -1,21 +1,20 @@
 # Crune
 
 Crune is an **agent-first GUI library for Crystal**, inspired by
-[Rust's `rune`](https://github.com/anomalyco/rune). It supports two first-class
-modes over the same widget tree, layout engine, event queue, spring clock, and
-WGSL render pass:
+[Rust's `rune`](https://github.com/anomalyco/rune). It runs the same widget tree,
+Yoga layout, event queue, and render pass in two first-class modes:
 
-- **Desktop:** a live GLFW window with a WebGPU surface, mouse/key input, and
-  live resizing.
-- **Headless:** no window and no GLFW initialization; render offscreen to a PNG
-  and dump the accessibility/layout tree as JSON.
+- **Desktop:** a live GLFW window with a WebGPU surface, mouse/keyboard/scroll
+  input, and HiDPI-aware rendering.
+- **Headless:** no window and no GLFW initialization; render an offscreen PNG,
+  inspect the accessibility/layout tree as JSON, and drive deterministic flows.
 
 <p align="center">
-  <img src="calculator-example.png" width="420" alt="Crune Calculator built with Crune and Inter">
+  <img src="gallery.png" width="900" alt="Crune Gallery running with the v1.0 DSL, dark theme, scrolling, and text input">
 </p>
 
-*Example app: a calculator built with Crune, using Inter typography, Yoga
-layout, GLFW windowing, and the wgpu quad renderer.*
+*The v1.0 gallery: block DSL, Inter typography, dark theme, clipped scrolling,
+text input, focus rings, and scripted interactions.*
 
 Under the hood:
 
@@ -28,7 +27,8 @@ Under the hood:
   antialiased alpha quads; Inter is the bundled reference font
 - **Fallback:** the original 5×7 bitmap font and pure-Crystal `stumpy_png`
   software rasterizer
-- **Inspection:** serialized laid-out widget/accessibility trees
+- **Inspection:** serialized laid-out widget/accessibility trees, including
+  clipping, focus, text values, and scroll metadata
 - **Interaction:** one deterministic event queue and spring clock for both
   scripted and real OS input
 
@@ -44,32 +44,41 @@ The headless path has no event loop, OS window, hidden timer, or wall-clock
 dependency. The desktop path adds only a thin GLFW input/render loop around the
 same `App`.
 
-## Features
+## What's in v1.0
 
-- Declarative `Box`, `Text`, and `Button` widget tree
-- Agent/accessibility data on every node: ID, role, label, interaction state,
-  style, and computed `Rect`
-- Yoga-backed flexbox layout with row/column flow, padding, margins, gaps,
-  explicit sizes, flex-grow, cross-axis stretch, and intrinsic text/button
-  measurement
-- Real TTF/OTF text with per-style `font_family` and `font_size`, runtime
-  registration, cached FreeType metrics/glyphs, UTF-8 fallback handling, and
-  antialiased rendering through the existing quad batch
-- Automatic fallback to the original 5×7 bitmap font when no font resolves
-- Pluggable `LayoutEngine` with the original pure-Crystal `FlexLayout` still
-  available as a compatibility backend
-- **`GlfwWindow`** desktop layer with framebuffer resize callbacks and native
-  handle access for Windows, macOS, Wayland, and X11
-- Pluggable `Renderer` with:
-  - **`WgpuRenderer`** — one WGSL batched-quad pipeline for both offscreen PNG
-    readback and live surface presentation
-  - **`SoftwareRenderer`** — offscreen CPU rasterizer using `stumpy_png`
-- Real mouse hover/press/release and keyboard events bridged into the same
-  `Click`, `Hover`, and `KeyPress` queue
-- Scripted helpers: `App#click`, `App#hover`, `App#key_press`, `App#tick`
-- Deterministic damped springs plus `App#advance_time`
-- `TreeSnapshot` uses `JSON::Serializable` for machine inspection
-- Headless PNG + JSON export with the original CLI flags
+- Declarative `Box`, `Text`, `Button`, `TextInput`, and `ScrollView` widgets
+- A compact `Crune.app` block DSL with `column`, `row`, `box`, `text`, `button`,
+  `text_input`, `scroll_view`, and `spacer`
+- `Theme.dark` and `Theme.light`, token remapping via `app.apply_theme`, and
+  standard tokens for background, surface, hover, border, primary, text,
+  muted text, and radius
+- Focus management:
+  - `app.focused_node_id`
+  - click-to-focus
+  - Tab / Shift+Tab cycling
+  - global `app.on_key` handlers
+- Single-line `TextInput` editing:
+  - placeholder and value
+  - blinking caret
+  - character entry through GLFW or `app.type_text`
+  - Backspace, Delete, Left, Right, Home, End
+  - Ctrl/Cmd+C and Ctrl/Cmd+V
+  - focus/value fields in tree JSON
+- Clipped scrolling:
+  - inherited clip rectangles
+  - clamped horizontal and vertical offsets
+  - mouse-wheel input in desktop mode
+  - deterministic `app.scroll(node_id, dy, dx = 0)`
+  - GPU scissor rectangles in the wgpu renderer
+- HiDPI separation:
+  - Yoga and app coordinates stay logical
+  - GLFW cursor coordinates stay logical
+  - wgpu targets, glyph rasterization, quads, and scissors use physical pixels
+- Deterministic JSON flows with `--script` for click, hover, type, scroll,
+  key, and advance-time actions
+- Runtime TTF/OTF fonts, per-node font family/size, and exact bitmap fallback
+- Headless PNG + accessibility JSON export
+- A gallery example plus a counter, calculator, and typography example
 
 ## Requirements
 
@@ -109,74 +118,240 @@ Check the runtime GPU stack with:
 vulkaninfo --summary
 ```
 
-## Run the counter
+## Gallery
 
-### Desktop window (default)
-
-```sh
-crystal run examples/hello.cr
-```
-
-This opens a resizable 640×480 GLFW window. Click **Increment** or focus it and
-press Enter/Space. Close the window to exit.
-
-![Crune running in a GLFW window](windowed.png)
-
-For automated smoke runs, an optional frame limit avoids a hanging window:
+The gallery exercises the full v1.0 surface. It supports dark/light themes,
+windowed mode, headless output, and JSON flows.
 
 ```sh
-CRUNE_WINDOW_FRAMES=180 crystal run examples/hello.cr
+# Desktop window
+crystal run examples/gallery.cr
+
+# Deterministic headless image and tree
+crystal run examples/gallery.cr -- \
+  --headless \
+  --theme dark \
+  --script examples/gallery-flow.json \
+  --screenshot gallery.png \
+  --dump-tree gallery_tree.json
+
+# Try the light palette
+crystal run examples/gallery.cr -- \
+  --headless --theme light \
+  --screenshot gallery-light.png
 ```
 
-You can force a GLFW backend without changing code:
+The checked-in `gallery.png` and `gallery_tree.json` were generated with:
 
 ```sh
-CRUNE_GLFW_PLATFORM=x11 crystal run examples/hello.cr
-CRUNE_GLFW_PLATFORM=wayland crystal run examples/hello.cr
+crystal run examples/gallery.cr -- \
+  --headless --script examples/gallery-flow.json \
+  --screenshot gallery.png --dump-tree gallery_tree.json
 ```
 
-### Headless
+
+## More examples
+
+```sh
+# Inter-powered calculator
+crystal run examples/calculator.cr
+crystal run examples/calculator.cr -- --headless --screenshot calculator.png
+
+# Typography showcase
+crystal run examples/fonts.cr -- --headless --screenshot fonts.png
+```
+
+<p align="center">
+  <img src="calculator-example.png" width="420" alt="Crune Calculator with Inter typography">
+</p>
+
+## Build a counter with the DSL
+
+```crystal
+require "crune"
+
+count = 0
+count_text = nil
+
+app = Crune.app("Counter", 400, 300, theme: Crune::Theme.dark) do
+  text "Counter", id: "title", font_size: 30
+  count_text = text "0", id: "count", font_size: 48, color: "#60A5FA"
+
+  button "Increment", id: "increment" do
+    count += 1
+    count_text.not_nil!.label = count.to_s
+  end
+end
+
+# Desktop: real-time GLFW/WebGPU loop.
+# app.run_windowed(title: "Counter", width: 400, height: 300)
+
+# Headless: same app, deterministic output.
+app.click("increment")
+app.tick
+puts app.node("count").label       # => 1
+app.screenshot("counter.png")
+app.dump_tree("counter.json")
+app.renderer.close
+```
+
+Choose backends explicitly when needed:
+
+```crystal
+app = Crune.app(
+  "Counter", 400, 300,
+  renderer: Crune::SoftwareRenderer.new,       # headless only
+  layout_engine: Crune::FlexLayout.new,        # compatibility fallback
+) do
+  text "Counter", id: "title"
+end
+```
+
+`Crune.app` uses `WgpuRenderer` and `YogaLayoutEngine` by default. GPU
+initialization is lazy, so constructing an app does not require a GPU.
+
+## Themes
+
+```crystal
+app = Crune.app("Settings", 640, 480, theme: Crune::Theme.light) do
+  text "Settings", id: "title"
+  text_input "Search", id: "search"
+end
+
+# Both forms remap standard tokens across a live tree. Custom colors that do
+# not match the previous theme are preserved.
+app.apply_theme(Crune::Theme.dark)
+app.theme = Crune::Theme.light
+```
+
+Available tokens:
+
+```crystal
+theme.background
+theme.surface
+theme.surface_hover
+theme.border
+theme.primary
+theme.text
+theme.text_muted
+theme.radius
+```
+
+## Text input and focus
+
+```crystal
+name = nil
+
+app = Crune.app("Profile", 400, 240) do
+  name = text_input "Your name", id: "name", value: "Ada"
+  button "Save", id: "save" do
+    puts "saved #{name.not_nil!.value}"
+  end
+end
+
+app.click("name")
+app.tick
+app.type_text("name", " Lovelace")
+app.key_press("Left")
+app.key_press("Backspace")
+app.tick
+
+app.key_press("Tab")                 # focus Save
+app.key_press("Tab", ["shift"])      # back to the name input
+app.key_press("v", ["control"])      # paste into the focused input
+```
+
+- `app.focused_node_id` is the stable focus identifier.
+- Clicking a focusable widget focuses it.
+- Tab and Shift+Tab cycle through buttons, text inputs, and nodes with input
+  handlers.
+- `app.on_key` sees every queued key event before focused-node dispatch.
+- `app.type_text` is the deterministic equivalent of GLFW character input.
+- Ctrl/Cmd+C and Ctrl/Cmd+V use the active GLFW clipboard in desktop mode and an
+  app-local clipboard in headless mode.
+
+## Scrolling
+
+`ScrollView` clips its descendants to its frame intersected with ancestor clips.
+Content extents are measured after Yoga layout, offsets are clamped, and only
+then is the child subtree translated.
+
+```crystal
+app = Crune.app("Feed", 480, 360) do
+  scroll_view id: "feed", height: 180.0, gap: 8.0 do
+    20.times do |index|
+      text "Item #{index + 1}", id: "item-#{index}"
+    end
+  end
+end
+
+app.scroll("feed", 64.0)       # positive dy reveals lower content
+app.scroll("feed", 0.0, 24.0)  # horizontal offset
+app.tick
+```
+
+In a live window, the mouse wheel over a scroll view becomes a `Scroll` event.
+The same clipped geometry and scissor rectangles are used by headless and
+windowed rendering.
+
+## JSON flows
+
+`examples/hello.cr` and `examples/gallery.cr` accept `--script FILE`. A flow is
+either a bare JSON array or an object with an `"actions"` array:
+
+```json
+{
+  "actions": [
+    { "type": "click", "node": "project-name" },
+    { "type": "type", "node": "project-name", "text": "Crune" },
+    { "type": "key", "node": "project-name", "key": "End" },
+    { "type": "click", "node": "new-item" },
+    { "type": "scroll", "node": "activity", "dy": 58 },
+    { "type": "advance_time", "seconds": 0.25 }
+  ]
+}
+```
+
+Supported actions:
+
+| Type | Fields | Behavior |
+| --- | --- | --- |
+| `click` | `node` or `id` | Queue a click and tick |
+| `hover` | `node` or `id` | Move hover state and tick |
+| `type` | `node`/`id`, `text` | Insert into a text input and tick |
+| `scroll` | `node`/`id`, `dy`, optional `dx` | Scroll and tick |
+| `key` | `node`/`id`, `key`, optional `modifiers` | Queue a key event and tick |
+| `advance_time` | `seconds` or `duration` | Fast-forward the deterministic clock |
+
+`Crune::ScriptRunner.run(app, path)` is also available directly from tests.
+
+## Headless counter
 
 ```sh
 crystal run examples/hello.cr -- \
   --headless \
   --screenshot frame.png \
   --dump-tree tree.json
-```
 
-![Headless render](frame.png)
-
-Expected output:
-
-```text
-screenshot: frame.png (640x480)
-renderer: wgpu (Mesa ... (Vulkan))
-tree: tree.json (5 root children)
-```
-
-This path does **not** call `glfwInit`. It also works with no `DISPLAY` or
-`WAYLAND_DISPLAY` set. `--screenshot` and `--dump-tree` imply headless mode even
-if `--headless` is omitted.
-
-Use the original software renderer for a zero-GPU headless path:
-
-```sh
 crystal run examples/hello.cr -- \
   --headless \
-  --renderer software \
+  --script examples/hello-flow.json \
   --screenshot frame.png \
   --dump-tree tree.json
 ```
 
-Scripted interactions are deterministic:
+![Headless counter render](frame.png)
+
+`--screenshot`, `--dump-tree`, and `--script` imply headless mode even if
+`--headless` is omitted. The headless path does **not** call `glfwInit` and works
+without `DISPLAY` or `WAYLAND_DISPLAY`.
+
+Software fallback:
 
 ```sh
 crystal run examples/hello.cr -- \
-  --headless \
-  --click increment \
-  --click increment \
-  --screenshot frame.png \
-  --dump-tree tree.json
+  --headless --renderer software \
+  --screenshot frame.png --dump-tree tree.json
 ```
 
 ### CLI options
@@ -185,13 +360,74 @@ crystal run examples/hello.cr -- \
 | --- | --- |
 | `--headless` | Skip GLFW entirely and render offscreen |
 | `--renderer NAME` | `wgpu` (default) or `software`; windowed mode requires `wgpu` |
+| `--theme NAME` | Gallery only: `dark` (default) or `light` |
+| `--script FILE` | Run deterministic flow actions before rendering |
 | `--screenshot FILE` | Headless: render the current frame to an RGBA PNG |
 | `--dump-tree FILE` | Headless: write the accessibility/layout tree as pretty JSON |
-| `--width PIXELS` | Window/viewport width, default `640` |
-| `--height PIXELS` | Window/viewport height, default `480` |
-| `--click NODE_ID` | Queue a click before rendering; repeatable |
+| `--width PIXELS` | Window/viewport width |
+| `--height PIXELS` | Window/viewport height |
 | `--advance SECONDS` | Fast-forward all registered springs by N seconds |
 | `-h`, `--help` | Show CLI help |
+
+## Desktop window and input
+
+`GlfwWindow`:
+
+- Initializes GLFW with `GLFW_NO_API`, so wgpu exclusively owns presentation.
+- Exposes framebuffer/window sizes, `content_scale`, and a resize callback.
+- Keeps cursor coordinates in logical window pixels for Yoga hit testing.
+- Bridges character, key, cursor, mouse-button, and scroll callbacks.
+- Reads/writes the native clipboard.
+- Provides native handles for Wayland, X11, Cocoa/Metal, and Win32 surfaces.
+
+`App#run_windowed`:
+
+1. Attaches a `WGPUSurface` created from the GLFW native handle.
+2. Configures the surface with the adapter-preferred format and physical
+   framebuffer size.
+3. Polls GLFW, hit-tests logical coordinates against clipped interactive nodes,
+   and enqueues `Hover`, `Click`, `KeyPress`, `TypeText`, and `Scroll` events.
+4. Computes real-time `dt` with `Time.monotonic`, advances springs, and
+   relayouts with Yoga.
+5. Reuses the same `QuadBuilder` + WGSL quad pass to render and present.
+6. Reconfigures the swapchain and layout viewport on resize callbacks.
+
+For automated smoke runs:
+
+```sh
+CRUNE_WINDOW_FRAMES=180 crystal run examples/hello.cr
+CRUNE_GLFW_PLATFORM=x11 crystal run examples/hello.cr
+CRUNE_GLFW_PLATFORM=wayland crystal run examples/hello.cr
+```
+
+## HiDPI
+
+Layout remains in logical pixels from top to bottom:
+
+```text
+GLFW window coordinates -> Yoga layout -> node frames / clips / hit testing
+```
+
+Rendering scales at the backend boundary:
+
+```text
+logical frame * content_scale -> wgpu target pixels
+font size * content_scale      -> FreeType glyph rasterization
+clip * content_scale           -> GPU scissor rectangle
+```
+
+`WgpuRenderer#pixel_scale` defaults to `1.0` for deterministic headless tests.
+Windowed mode updates it from `GlfwWindow#content_scale`; offscreen tests can set
+it explicitly:
+
+```crystal
+renderer = Crune::WgpuRenderer.new
+renderer.pixel_scale = 2.0
+app = Crune::App.new(root, width: 400, height: 300, renderer: renderer)
+frame = app.render
+frame.width  # => 800 physical pixels
+frame.height # => 600 physical pixels
+```
 
 ## Fonts
 
@@ -199,7 +435,7 @@ Real fonts are opt-in at runtime. With no registered font, Crune uses the
 original 5×7 bitmap font exactly as before.
 
 ```crystal
-font = Crune::Fonts.register("inter", "assets/fonts/InterVariable.ttf")
+Crune::Fonts.register("inter", "assets/fonts/InterVariable.ttf")
 Crune::Fonts.default = "inter"
 
 title = Crune::Text.new(
@@ -208,14 +444,6 @@ title = Crune::Text.new(
   font_family: "inter",
   font_size: 32,
 )
-```
-
-The same keywords are available on `Box`, `Text`, and `Button`. At the style
-level they appear as:
-
-```crystal
-style.font_family # => "default"
-style.font_size   # => nil, or an explicit pixel size
 ```
 
 - `font_family` is resolved through the process-global `Fonts` registry.
@@ -243,114 +471,10 @@ end
 
 Glyph bitmaps and size metrics are cached per face. Text layout and rendering
 share a single `TextMetrics` / `TextPainter` path, so JSON bounds and rasterized
-glyphs agree in both renderers. `FT_Get_Kerning` is used where a font provides
-legacy kern pairs; fonts that store kerning only in GPOS (including Inter 4.1)
-fall back to unkerned advances.
+glyphs agree in both renderers, including HiDPI scaling.
 
 The bundled font assets are in `assets/fonts/` (`InterVariable.ttf`, its
 `OFL.txt`, and provenance notes).
-
-### Typography example
-
-```sh
-crystal run examples/fonts.cr -- \
-  --headless \
-  --screenshot fonts.png \
-  --dump-tree fonts.json
-```
-
-![Inter typography through the headless renderer](fonts.png)
-
-The calculator example also uses Inter. It supports the same headless and
-windowed modes:
-
-```sh
-crystal run examples/calculator.cr -- --headless --screenshot calculator.png
-```
-
-![Calculator using Inter](calculator.png)
-
-## Build a counter
-
-The same app supports both modes:
-
-```crystal
-require "crune"
-
-count = 0
-
-title = Crune::Text.new(id: "title", text: "Counter", font_scale: 3)
-count_text = Crune::Text.new(id: "count", text: "0", font_scale: 5)
-button = Crune::Button.new(id: "increment", label: "Increment", width: 180.0)
-
-root = Crune::Box.new(
-  id: "root",
-  direction: :column,
-  padding: 24.0,
-  gap: 12.0,
-  background: "#0B0F17",
-)
-root << title << count_text << button
-
-button.on_click do
-  count += 1
-  count_text.label = count.to_s
-end
-
-# Yoga + WgpuRenderer are the defaults. The GPU is initialized lazily.
-app = Crune::App.new(root, width: 400, height: 300)
-
-# Desktop mode: real-time GLFW/WebGPU loop.
-app.run_windowed(title: "Counter", width: 400, height: 300)
-
-# Or headless mode, using the same app:
-# app.click("increment")
-# app.tick
-# puts app.node("count").label # => 1
-# app.screenshot("counter.png")
-# app.dump_tree("counter.json")
-# app.renderer.close
-```
-
-Choose backends explicitly when needed:
-
-```crystal
-app = Crune::App.new(
-  root,
-  width: 400,
-  height: 300,
-  layout_engine: Crune::FlexLayout.new,      # compatibility layout fallback
-  renderer: Crune::SoftwareRenderer.new,    # headless only
-)
-```
-
-`WgpuRenderer` initializes its wgpu instance/adapter/device lazily on the first
-render or surface attachment. `run_windowed` detaches the surface when the loop
-ends; call `renderer.close` to release the rest of the GPU context.
-
-## Desktop window and input
-
-`GlfwWindow`:
-
-- Initializes GLFW with `GLFW_NO_API`, so wgpu exclusively owns presentation.
-- Exposes framebuffer/window sizes and a framebuffer-resize callback.
-- Converts cursor coordinates to framebuffer pixels for HiDPI-correct layout.
-- Provides native handles for Wayland, X11, Cocoa/Metal, and Win32 surfaces.
-
-`App#run_windowed`:
-
-1. Attaches a `WGPUSurface` created from the GLFW native handle.
-2. Configures the surface with the adapter-preferred format and framebuffer
-   size.
-3. Polls GLFW, converts pointer positions to the deepest interactive node, and
-   enqueues `Hover` / `Click` / `KeyPress`.
-4. Computes real-time `dt` with `Time.monotonic`, advances springs, and relayouts
-   with Yoga.
-5. Reuses the same `QuadBuilder` + WGSL quad pass to render and present.
-6. Reconfigures the swapchain and layout viewport on resize callbacks.
-
-Headless events remain fully scripted and deterministic; desktop events share
-the queue but are driven by the OS.
 
 ## Headless testing contract
 
@@ -358,54 +482,68 @@ the queue but are driven by the OS.
 | --- | --- |
 | `app.click(id)` | Validates the ID and enqueues a `Click` |
 | `app.hover(id)` | Validates the ID and enqueues a `Hover` |
-| `app.key_press(key, node_id: nil)` | Enqueues a key event for a node or the focused node |
-| `app.tick(span = 16.milliseconds)` | Drains events, steps animations, runs frame hooks, relayouts |
-| `app.advance_time(span)` | Drains events, fast-forwards animations in fixed simulation steps, relayouts |
-| `app.resize_to(width, height)` | Updates the layout viewport |
-| `app.hit_test(x, y, interactive_only: true)` | Finds the deepest node at a point |
+| `app.key_press(key, modifiers = [], node_id: nil)` | Enqueues a key event |
+| `app.type_text(id, text)` | Enqueues text insertion for a `TextInput` |
+| `app.scroll(id, dy, dx = 0.0)` | Enqueues a scroll offset change |
+| `app.focus(id)` | Immediately moves accessibility focus |
+| `app.tick(span = 16.milliseconds)` | Drains events, steps animations, relayouts |
+| `app.advance_time(span)` | Fast-forwards animations in fixed steps |
+| `app.resize_to(width, height)` | Updates the logical layout viewport |
+| `app.hit_test(x, y, interactive_only: true)` | Finds the deepest clipped node |
 | `app.render` | Returns an offscreen `Frame` |
 | `app.screenshot(path)` | Renders and writes a PNG |
 | `app.tree_snapshot` | Returns a serializable `TreeSnapshot` |
 | `app.dump_tree(path)` | Writes pretty accessibility/layout JSON |
-| `app.run_windowed(...)` | Runs the real-time GLFW/WebGPU desktop loop |
+| `app.on_key { |event| }` | Registers a global key handler |
+| `app.apply_theme(theme)` | Remaps standard theme tokens in place |
+| `app.run_windowed(...)` | Runs the real-time GLFW/WebGPU loop |
 | `renderer.close` | Releases cached GPU resources |
 
 Events are applied on `tick` (or `advance_time`), mirroring a real event loop.
 
 ### Tree JSON
 
-Every node in `tree.json` has the following shape:
+Every node includes its computed frame, inherited clip, focus state, optional
+text-input value, optional scroll metadata, and style. For example:
 
 ```json
 {
-  "id": "increment",
-  "role": "button",
-  "label": "Increment",
+  "id": "project-name",
+  "role": "text_input",
+  "label": "Project name",
   "state": {
     "hovered": false,
     "focused": true,
     "pressed": false
   },
-  "frame": { "x": 36.0, "y": 256.0, "width": 180.0, "height": 50.0 },
+  "frame": { "x": 284.0, "y": 246.0, "width": 526.0, "height": 44.0 },
+  "clip": { "x": 266.0, "y": 228.0, "width": 670.0, "height": 342.0 },
+  "value": "Crune v1 · Atlas",
+  "scroll_offset_x": null,
+  "scroll_offset_y": null,
+  "content_width": null,
+  "content_height": null,
   "style": {
     "flex_direction": "row",
-    "padding": 14.0,
+    "padding": 10.0,
     "margin": 0.0,
     "gap": 0.0,
-    "flex_grow": 0.0,
-    "background": "#2563EB",
-    "foreground": "#FFFFFF",
-    "border_color": "#3B82F6",
+    "flex_grow": 1.0,
+    "background": "#0B0F17",
+    "foreground": "#F8FAFC",
+    "border_color": "#2A3445",
     "border_width": 1.0,
     "font_scale": 2,
     "font_family": "inter",
-    "font_size": 18
+    "font_size": 14
   },
   "children": []
 }
 ```
 
-The top-level object contains `viewport` and `root`.
+Scroll views additionally expose `scroll_offset_x`, `scroll_offset_y`,
+`content_width`, and `content_height`. The top-level object contains `viewport`
+and `root`.
 
 ## Animations
 
@@ -437,70 +575,78 @@ is driven only by `tick`/`advance_time`.
 
 | File | Responsibility |
 | --- | --- |
-| `src/ui/node.cr` | Widget tree, styles, geometry, accessibility state, JSON snapshots |
+| `src/crune.cr` | Public entrypoint and version |
+| `src/ui/app.cr` | Headless shell + windowed loop, events, focus, input, themes, PNG/JSON export |
+| `src/ui/node.cr` | Widget tree, styles, geometry, clipping, accessibility state, JSON snapshots |
+| `src/ui/dsl.cr` | `Crune.app` block DSL |
+| `src/ui/theme.cr` | Dark/light theme tokens |
+| `src/ui/widgets/scroll_view.cr` | Clamped scrolling and post-layout content translation |
+| `src/ui/widgets/text_input.cr` | Value editing, cursor, placeholder, blink state |
+| `src/ui/script_runner.cr` | JSON flow actions for deterministic testing |
 | `src/ui/layout.cr` | `Size`, `LayoutEngine`, and the legacy `FlexLayout` |
-| `src/ui/layout/yoga_layout.cr` | Yoga tree construction, measurement callbacks, absolute frame copy, and recursive cleanup |
-| `src/bindings/lib_yoga.cr` | C FFI to `libyogacore` |
-| `src/bindings/lib_freetype.cr` | Minimal public-prefix C FFI to FreeType 2 |
+| `src/ui/layout/yoga_layout.cr` | Yoga tree construction and intrinsic measurement |
 | `src/ui/font.cr` | Runtime font face, metrics/glyph caches, UTF-8 glyph runs, kerning |
 | `src/ui/fonts.cr` | Process-global named font registry and fallback resolution |
 | `src/ui/text_metrics.cr` | Font-aware measurement with BitmapFont fallback |
-| `src/ui/text_painter.cr` | Shared text positioning and glyph-run emission |
-| `src/ui/window/glfw_window.cr` | GLFW FFI, window lifecycle, callbacks, native handles, input records |
-| `src/ui/renderer.cr` | `Renderer`, `Frame`, PNG output, and `SoftwareRenderer` |
-| `src/ui/renderer/quad_builder.cr` | Tree-to-colored-quads expansion, including borders and antialiased glyph runs |
-| `src/ui/renderer/wgpu_renderer.cr` | Offscreen/surface GPU targets, WGSL quad pipeline, readback, swapchain resize |
-| `src/ui/events.cr` | OS-independent events and FIFO `EventQueue` |
+| `src/ui/text_painter.cr` | Shared logical-to-physical text positioning and glyph runs |
+| `src/ui/window/glfw_window.cr` | GLFW FFI, callbacks, clipboard, logical cursor, content scale |
+| `src/ui/renderer.cr` | `Renderer`, `Frame`, PNG output, software rasterizer |
+| `src/ui/renderer/quad_builder.cr` | Tree-to-quads expansion, clipping, HiDPI scaling, caret |
+| `src/ui/renderer/wgpu_renderer.cr` | Offscreen/surface targets, scissor batches, swapchain resize |
+| `src/ui/events.cr` | OS-independent events and FIFO queue |
 | `src/ui/spring.cr` | Deterministic damped spring |
-| `src/ui/app.cr` | Headless shell + windowed input loop, event bridge, animation clock, PNG/JSON export |
-| `src/ui/bitmap_font.cr` | Legacy 5×7 text measurement and glyph fallback |
-| `assets/fonts/InterVariable.ttf` | Inter 4.1 variable reference font (SIL OFL 1.1) |
-| `scripts/install_yoga.sh` | Installs `libyogacore` via apt or CMake |
-| `scripts/install_glfw.sh` | Installs GLFW 3.4 development files |
-| `scripts/install_freetype.sh` | Installs FreeType 2 development files |
+| `examples/gallery.cr` | v1.0 showcase and scripted gallery asset generator |
+| `examples/hello.cr` | DSL counter with desktop/headless/script modes |
+| `examples/calculator.cr` | Inter-powered calculator |
+| `examples/fonts.cr` | Typography showcase |
+
+### Clipping and scrolling
+
+After Yoga produces fresh logical frames, `App#layout!` runs widget
+`post_layout` hooks and then computes clips. A root has no clip; each child
+receives (or intersects with) its parent's frame. Scroll views measure content
+from their still-untranslated children, clamp offsets, and translate descendants
+by the final offsets. `QuadBuilder` emits clip rectangles in physical pixels;
+the wgpu renderer turns each contiguous clip run into a scissor rectangle, while
+the software renderer clips each fill directly.
 
 ### Yoga layout
 
 `YogaLayoutEngine` builds a temporary Yoga node for every Crystal widget,
-mirrors the style, and attaches a per-leaf measurement callback for text and
-button intrinsics. It calls `YGNodeCalculateLayout` with the viewport size, then
-walks the Yoga tree accumulating parent offsets into absolute `Rect`s. The
-temporary Yoga tree is always released with `YGNodeFreeRecursive` in an `ensure`
-block, and measurement-context allocations are freed in the same block.
-
-`TextMetrics` uses the same resolved font and cached FreeType metrics as the
-renderers, so JSON bounds and rasterized glyphs agree. Without a registered font,
-the exact 5×7 bitmap measurements remain in effect.
+mirrors the style, and attaches a per-leaf measurement callback for text,
+button, and text-input intrinsics. It calls `YGNodeCalculateLayout` with the
+logical viewport size, then walks the Yoga tree accumulating parent offsets into
+absolute `Rect`s. Temporary Yoga nodes and measurement contexts are released in
+an `ensure` block.
 
 ### GPU rendering
 
 `WgpuRenderer` uses one shader and quad batch for both targets:
 
-1. Create a headless `WGPU::Instance`, surface-compatible adapter, and device.
-2. For windows, create a `WGPUSurface` from the GLFW native handle, configure
-   it with the preferred format and current framebuffer size.
-3. Expand the tree into quads (backgrounds, borders, focus rings, and
-   antialiased glyph alpha runs).
-4. Render into either the live surface texture or an offscreen
-   `RGBA8Unorm` texture.
-5. Windowed: present the surface. Headless: copy into a `MapRead | CopyDst`
-   staging buffer with 256-byte-aligned `bytes_per_row`, map it, strip padding,
-   and build a `stumpy_png`-backed frame.
+1. Create a lazy headless `WGPU::Instance`, adapter, and device.
+2. For windows, create a `WGPUSurface` from the GLFW native handle and configure
+   it with the physical framebuffer size.
+3. Expand the tree into physical-pixel quads (backgrounds, borders, focus rings,
+   text glyph runs, and the text caret).
+4. Submit contiguous clip runs with GPU scissor rectangles.
+5. Headless: copy into a 256-byte-row-aligned staging buffer, map it, strip
+   padding, and build a frame. Windowed: present the surface texture.
 
 The target texture, pipeline, and device are cached between frames. Call
 `renderer.close` to release them explicitly.
 
-### Current scope
+## Current scope
 
-- Borders are rendered as colored quads; rounded-corner clipping is not exposed
-  by `Style` yet.
-- The 5×7 bitmap font remains as the no-font fallback; it is no longer the only
-  text backend.
+- Borders and focus rings are rectangular quads; `Theme#radius` is metadata for
+  future rounded clipping.
+- The 5×7 bitmap font remains the no-font fallback.
 - FreeType's `FT_Get_Kerning` reads legacy kern tables. Fonts with only GPOS
   kerning (including Inter 4.1) render with unkerned advances.
-- Windowed presentation was exercised on Linux/X11 and Wayland; Cocoa/Metal
-  and Win32 native-handle paths are implemented behind compile-time platform
-  gates but were not run on this host.
+- Windowed presentation is exercised on Linux/X11 and Wayland. Cocoa/Metal and
+  Win32 native-handle paths are implemented behind compile-time platform gates
+  but were not run on this host.
+- Text input is single-line; selection, IME composition, and undo are future
+  work.
 - The GPU path renders every quad each frame; there is no incremental damage
   tracking yet.
 
@@ -510,18 +656,18 @@ The target texture, pipeline, and device are cached between frames. Call
 crystal spec
 ```
 
-The 56 specs cover layout arithmetic, Yoga flex-grow/margins, nested intrinsic
-sizes, JSON serialization/deserialization, event-queue ordering, scripted
-clicks/hover/keys, viewport resizing, hit testing, software PNG output,
-deterministic spring time travel, GPU offscreen readback, FreeType face loading,
-font metric scaling, missing-glyph handling, legacy-table kerning, bitmap
-fallback parity, font-aware layout, and font rendering through both software and
-wgpu paths.
+The 79 specs cover layout arithmetic, Yoga flex-grow/margins, nested intrinsic
+sizes, event ordering, scripted clicks/hover/keys, focus cycling, text editing,
+clipboard flows, caret blinking, scroll clamping/clipping, JSON
+serialization/deserialization, viewport resize, hit testing, themes and the
+DSL, scripted JSON flows, software PNG output, font metrics/rendering, bitmap
+fallback parity, GPU offscreen readback, scissor clipping, and physical-pixel
+HiDPI rendering.
 
 Desktop behavior was additionally exercised by launching the real GLFW window,
-clicking the button with X11 input, pressing Enter after focus, resizing the
-window, and capturing the presented frames. A Wayland run presented all 120
-controlled frames successfully.
+clicking with X11 input, pressing Enter after focus, resizing the window, and
+capturing presented frames. A Wayland run presented all 120 controlled frames
+successfully.
 
 ## Changelog
 

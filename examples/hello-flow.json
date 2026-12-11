@@ -1,0 +1,5 @@
+[
+  { "type": "click", "node": "increment" },
+  { "type": "click", "node": "increment" },
+  { "type": "advance_time", "seconds": 0.25 }
+]

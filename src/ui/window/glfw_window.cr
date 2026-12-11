@@ -55,6 +55,8 @@ lib LibGLFW
   alias CursorPosCallback = (Window, Float64, Float64) -> Void
   alias MouseButtonCallback = (Window, Int32, Int32, Int32) -> Void
   alias KeyCallback = (Window, Int32, Int32, Int32, Int32) -> Void
+  alias CharCallback = (Window, UInt32) -> Void
+  alias ScrollCallback = (Window, Float64, Float64) -> Void
 
   fun init = glfwInit : Int32
   fun init_hint = glfwInitHint(hint : Int32, value : Int32) : Void
@@ -75,6 +77,10 @@ lib LibGLFW
   fun set_cursor_pos_callback = glfwSetCursorPosCallback(window : Window, callback : CursorPosCallback) : Void*
   fun set_mouse_button_callback = glfwSetMouseButtonCallback(window : Window, callback : MouseButtonCallback) : Void*
   fun set_key_callback = glfwSetKeyCallback(window : Window, callback : KeyCallback) : Void*
+  fun set_char_callback = glfwSetCharCallback(window : Window, callback : CharCallback) : Void*
+  fun set_scroll_callback = glfwSetScrollCallback(window : Window, callback : ScrollCallback) : Void*
+  fun get_clipboard_string = glfwGetClipboardString(window : Window) : LibC::Char*
+  fun set_clipboard_string = glfwSetClipboardString(window : Window, text : LibC::Char*) : Void
 
   {% if flag?(:darwin) %}
     fun get_cocoa_window = glfwGetCocoaWindow(window : Window) : Void*
@@ -107,8 +113,10 @@ module Crune
 
   # A single GLFW window plus platform-native handle access.
   #
-  # Callback properties receive already-translated framebuffer coordinates.
-  # The App layer turns these into the normal `Hover`/`Click`/`KeyPress` queue.
+  # Callback properties receive logical window coordinates, matching the Yoga
+  # layout viewport. `content_scale` maps those to physical framebuffer pixels
+  # for HiDPI rendering. The App layer turns callbacks into the normal
+  # `Hover`/`Click`/`KeyPress`/`Scroll` queue.
   class GlfwWindow
     PRESS   = LibGLFW::PRESS
     RELEASE = LibGLFW::RELEASE
@@ -132,6 +140,14 @@ module Crune
       GlfwWindow.dispatch_framebuffer_size(native, width, height)
     end
 
+    CHAR_CALLBACK = ->(native : LibGLFW::Window, codepoint : UInt32) do
+      GlfwWindow.dispatch_char(native, codepoint)
+    end
+
+    SCROLL_CALLBACK = ->(native : LibGLFW::Window, x_offset : Float64, y_offset : Float64) do
+      GlfwWindow.dispatch_scroll(native, x_offset, y_offset)
+    end
+
     @@window_count = 0
     @@registry = {} of UInt64 => GlfwWindow
 
@@ -146,6 +162,8 @@ module Crune
     property on_cursor_pos : Proc(Float64, Float64, Nil)?
     property on_mouse_button : Proc(GlfwMouseButtonEvent, Nil)?
     property on_key : Proc(GlfwKeyEvent, Nil)?
+    property on_char : Proc(String, Nil)?
+    property on_scroll : Proc(Float64, Float64, Nil)?
     property on_resize : Proc(Int32, Int32, Nil)?
 
     def initialize(@title : String, width : Int32, height : Int32, resizable : Bool = true)
@@ -162,6 +180,8 @@ module Crune
       @on_cursor_pos = nil
       @on_mouse_button = nil
       @on_key = nil
+      @on_char = nil
+      @on_scroll = nil
       @on_resize = nil
 
       self.class.acquire_initialization
@@ -180,6 +200,8 @@ module Crune
       LibGLFW.set_cursor_pos_callback(@handle, CURSOR_POS_CALLBACK)
       LibGLFW.set_mouse_button_callback(@handle, MOUSE_BUTTON_CALLBACK)
       LibGLFW.set_key_callback(@handle, KEY_CALLBACK)
+      LibGLFW.set_char_callback(@handle, CHAR_CALLBACK)
+      LibGLFW.set_scroll_callback(@handle, SCROLL_CALLBACK)
       LibGLFW.set_window_size_limits(@handle, 1, 1, Int32::MAX, Int32::MAX)
 
       refresh_sizes
@@ -198,14 +220,32 @@ module Crune
       LibGLFW.poll_events
     end
 
-    # Current cursor position converted from window coordinates to framebuffer
-    # pixels. Yoga/layout use the same pixel space as the surface.
+    # Current cursor position in logical window pixels, matching Yoga layout.
     def cursor_position : {Float64, Float64}
-      raw_x = 0.0
-      raw_y = 0.0
-      LibGLFW.get_cursor_pos(@handle, pointerof(raw_x), pointerof(raw_y))
-      scale_x, scale_y = framebuffer_scale
-      {raw_x * scale_x, raw_y * scale_y}
+      x = 0.0
+      y = 0.0
+      LibGLFW.get_cursor_pos(@handle, pointerof(x), pointerof(y))
+      {x, y}
+    end
+
+    def window_size : {Int32, Int32}
+      {@window_width, @window_height}
+    end
+
+    # Physical framebuffer pixels per logical window pixel.
+    def content_scale : Float64
+      return 1.0 if @window_width <= 0 || @window_height <= 0
+      @framebuffer_width.to_f64 / @window_width
+    end
+
+    def clipboard_text : String
+      pointer = LibGLFW.get_clipboard_string(@handle)
+      pointer.null? ? "" : String.new(pointer)
+    end
+
+    def clipboard_text=(text : String) : String
+      LibGLFW.set_clipboard_string(@handle, text.to_unsafe)
+      text
     end
 
     def refresh_sizes : Nil
@@ -343,6 +383,18 @@ module Crune
       end
     end
 
+    def self.dispatch_char(native : LibGLFW::Window, codepoint : UInt32) : Nil
+      if window = @@registry[native.address]?
+        window.handle_char(codepoint)
+      end
+    end
+
+    def self.dispatch_scroll(native : LibGLFW::Window, x_offset : Float64, y_offset : Float64) : Nil
+      if window = @@registry[native.address]?
+        window.handle_scroll(x_offset, y_offset)
+      end
+    end
+
     def self.dispatch_framebuffer_size(native : LibGLFW::Window, width : Int32, height : Int32) : Nil
       if window = @@registry[native.address]?
         window.handle_framebuffer_size(width, height)
@@ -350,9 +402,8 @@ module Crune
     end
 
     def handle_cursor_pos(x : Float64, y : Float64) : Nil
-      scale_x, scale_y = framebuffer_scale
-      @cursor_x = x * scale_x
-      @cursor_y = y * scale_y
+      @cursor_x = x
+      @cursor_y = y
       @on_cursor_pos.try &.call(@cursor_x, @cursor_y)
     end
 
@@ -367,6 +418,17 @@ module Crune
       @on_key.try &.call(GlfwKeyEvent.new(key, scancode, action, mods))
     end
 
+    def handle_char(codepoint : UInt32) : Nil
+      return if codepoint > 0x10FFFF_u32
+      return if codepoint >= 0xD800_u32 && codepoint <= 0xDFFF_u32
+
+      @on_char.try &.call(codepoint.chr.to_s)
+    end
+
+    def handle_scroll(x_offset : Float64, y_offset : Float64) : Nil
+      @on_scroll.try &.call(x_offset, y_offset)
+    end
+
     def handle_framebuffer_size(width : Int32, height : Int32) : Nil
       @framebuffer_width = width
       @framebuffer_height = height
@@ -376,12 +438,6 @@ module Crune
       @window_width = window_width
       @window_height = window_height
       @on_resize.try &.call(width, height)
-    end
-
-    private def framebuffer_scale : {Float64, Float64}
-      scale_x = @window_width > 0 ? @framebuffer_width.to_f64 / @window_width : 1.0
-      scale_y = @window_height > 0 ? @framebuffer_height.to_f64 / @window_height : 1.0
-      {scale_x, scale_y}
     end
   end
 end

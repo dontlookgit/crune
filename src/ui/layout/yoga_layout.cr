@@ -24,11 +24,10 @@ module Crune
       height_mode : LibYoga::YGMeasureMode,
     ) : LibYoga::YGSize
       natural_width, natural_height =
-        case node
-        when Text, Button
+        if node.role.in?("text", "button", "text_input")
           {
-            TextMetrics.width(node.label, node.style),
-            TextMetrics.height(node.label, node.style),
+            TextMetrics.width(node.text_for_render, node.style),
+            TextMetrics.height(node.text_for_render, node.style),
           }
         else
           {0.0, 0.0}

@@ -34,6 +34,25 @@ module Crune
     end
   end
 
+  # Mouse-wheel or scripted scrolling. Offsets are in logical pixels.
+  class Scroll < Event
+    getter dx : Float64
+    getter dy : Float64
+
+    def initialize(node_id : String, @dx : Float64 = 0.0, @dy : Float64 = 0.0)
+      super(node_id)
+    end
+  end
+
+  # Text insertion for a focused/targeted TextInput.
+  class TypeText < Event
+    getter text : String
+
+    def initialize(@text : String, node_id : String? = nil)
+      super(node_id)
+    end
+  end
+
   # A small FIFO queue that is completely independent of any windowing system.
   class EventQueue
     include Enumerable(Event)

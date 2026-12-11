@@ -1,5 +1,48 @@
 # Changelog
 
+## [1.0.0] - 2026-12-11
+
+First stable release.
+
+### Added
+
+- `ScrollView` with inherited clipping, clamped horizontal and vertical offsets,
+  fling-free wheel scrolling, and deterministic `App#scroll`.
+- GPU scissor batching, including intersection with ancestor clips.
+- Focus management with `App#focused_node_id`, click-to-focus, Tab/Shift+Tab
+  cycling, and global `App#on_key` handlers.
+- Single-line `TextInput` with placeholder/value rendering, blinking caret,
+  character input, Backspace/Delete/Left/Right/Home/End, Ctrl/Cmd+C/V clipboard
+  support, `App#type_text`, and JSON value/focus fields.
+- `Crune.app` block DSL with `column`, `row`, `box`, `text`, `button`,
+  `text_input`, `scroll_view`, and `spacer`.
+- `Theme.dark` / `Theme.light` token palettes and live token remapping through
+  `App#apply_theme`.
+- Deterministic JSON flow runner (`Crune::ScriptRunner`) and `--script` support
+  in the counter and gallery examples, covering click, hover, type, key, scroll,
+  and advance-time actions.
+- `examples/gallery.cr`, `examples/gallery-flow.json`, `gallery.png`, and
+  `gallery_tree.json`.
+- `AGENTS.md` contributor/agent guide.
+- Specs for scrolling/clipping, text editing/focus/clipboard, themes/DSL/scripts,
+  and physical-pixel HiDPI rendering.
+
+### Changed
+
+- Layout and app geometry remain logical, while wgpu targets, clipping,
+  scissor rectangles, and font rasterization scale to physical pixels.
+- GLFW cursor coordinates are logical, matching Yoga hit testing.
+- The counter example now uses the DSL and supports scripted flows.
+- README and installation docs were rewritten for the v1.0 API.
+- Version is now `1.0.0`.
+
+### Compatibility
+
+- Existing `App`, `Box`, `Text`, `Button`, layout, spring, renderer, and JSON APIs
+  remain source compatible.
+- No registered font still uses the original 5×7 bitmap metrics and rendering.
+- Headless tests and software rendering remain logical-pixel and deterministic.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

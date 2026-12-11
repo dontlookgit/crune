@@ -1,0 +1,10 @@
+{
+  "actions": [
+    { "type": "click", "node": "project-name" },
+    { "type": "key", "node": "project-name", "key": "End" },
+    { "type": "type", "node": "project-name", "text": " · Atlas" },
+    { "type": "click", "node": "new-item" },
+    { "type": "scroll", "node": "activity", "dy": 58 },
+    { "type": "advance_time", "seconds": 0.25 }
+  ]
+}
