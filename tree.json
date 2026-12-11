@@ -1,0 +1,230 @@
+{
+  "viewport": {
+    "width": 640.0,
+    "height": 480.0
+  },
+  "root": {
+    "id": "root",
+    "role": "container",
+    "label": "",
+    "state": {
+      "hovered": false,
+      "focused": false,
+      "pressed": false
+    },
+    "frame": {
+      "x": 0.0,
+      "y": 0.0,
+      "width": 640.0,
+      "height": 480.0
+    },
+    "style": {
+      "flex_direction": "column",
+      "padding": 36.0,
+      "margin": 0.0,
+      "gap": 18.0,
+      "flex_grow": 0.0,
+      "background": "#0B0F17",
+      "foreground": "#111827",
+      "border_width": 0.0,
+      "font_scale": 2
+    },
+    "children": [
+      {
+        "id": "title",
+        "role": "text",
+        "label": "Crune Counter",
+        "state": {
+          "hovered": false,
+          "focused": false,
+          "pressed": false
+        },
+        "frame": {
+          "x": 36.0,
+          "y": 36.0,
+          "width": 568.0,
+          "height": 21.0
+        },
+        "style": {
+          "flex_direction": "row",
+          "padding": 0.0,
+          "margin": 0.0,
+          "gap": 0.0,
+          "flex_grow": 0.0,
+          "foreground": "#F8FAFC",
+          "border_width": 0.0,
+          "font_scale": 3
+        },
+        "children": []
+      },
+      {
+        "id": "subtitle",
+        "role": "text",
+        "label": "An agent-first GUI built in pure Crystal",
+        "state": {
+          "hovered": false,
+          "focused": false,
+          "pressed": false
+        },
+        "frame": {
+          "x": 36.0,
+          "y": 75.0,
+          "width": 568.0,
+          "height": 7.0
+        },
+        "style": {
+          "flex_direction": "row",
+          "padding": 0.0,
+          "margin": 0.0,
+          "gap": 0.0,
+          "flex_grow": 0.0,
+          "foreground": "#94A3B8",
+          "border_width": 0.0,
+          "font_scale": 1
+        },
+        "children": []
+      },
+      {
+        "id": "count-card",
+        "role": "container",
+        "label": "",
+        "state": {
+          "hovered": false,
+          "focused": false,
+          "pressed": false
+        },
+        "frame": {
+          "x": 36.0,
+          "y": 100.0,
+          "width": 568.0,
+          "height": 90.0
+        },
+        "style": {
+          "flex_direction": "column",
+          "padding": 20.0,
+          "margin": 0.0,
+          "gap": 8.0,
+          "flex_grow": 0.0,
+          "background": "#151B26",
+          "foreground": "#111827",
+          "border_color": "#2A3445",
+          "border_width": 1.0,
+          "font_scale": 2
+        },
+        "children": [
+          {
+            "id": "count-caption",
+            "role": "text",
+            "label": "CURRENT COUNT",
+            "state": {
+              "hovered": false,
+              "focused": false,
+              "pressed": false
+            },
+            "frame": {
+              "x": 56.0,
+              "y": 120.0,
+              "width": 528.0,
+              "height": 7.0
+            },
+            "style": {
+              "flex_direction": "row",
+              "padding": 0.0,
+              "margin": 0.0,
+              "gap": 0.0,
+              "flex_grow": 0.0,
+              "foreground": "#94A3B8",
+              "border_width": 0.0,
+              "font_scale": 1
+            },
+            "children": []
+          },
+          {
+            "id": "count",
+            "role": "text",
+            "label": "0",
+            "state": {
+              "hovered": false,
+              "focused": false,
+              "pressed": false
+            },
+            "frame": {
+              "x": 56.0,
+              "y": 135.0,
+              "width": 528.0,
+              "height": 35.0
+            },
+            "style": {
+              "flex_direction": "row",
+              "padding": 0.0,
+              "margin": 0.0,
+              "gap": 0.0,
+              "flex_grow": 0.0,
+              "foreground": "#60A5FA",
+              "border_width": 0.0,
+              "font_scale": 5
+            },
+            "children": []
+          }
+        ]
+      },
+      {
+        "id": "increment",
+        "role": "button",
+        "label": "Increment",
+        "state": {
+          "hovered": false,
+          "focused": false,
+          "pressed": false
+        },
+        "frame": {
+          "x": 36.0,
+          "y": 208.0,
+          "width": 180.0,
+          "height": 42.0
+        },
+        "style": {
+          "flex_direction": "row",
+          "padding": 14.0,
+          "margin": 0.0,
+          "gap": 0.0,
+          "flex_grow": 0.0,
+          "width": 180.0,
+          "background": "#2563EB",
+          "foreground": "#FFFFFF",
+          "border_color": "#3B82F6",
+          "border_width": 1.0,
+          "font_scale": 2
+        },
+        "children": []
+      },
+      {
+        "id": "hint",
+        "role": "text",
+        "label": "Drive me with app.click(\"increment\") and app.tick",
+        "state": {
+          "hovered": false,
+          "focused": false,
+          "pressed": false
+        },
+        "frame": {
+          "x": 36.0,
+          "y": 268.0,
+          "width": 568.0,
+          "height": 7.0
+        },
+        "style": {
+          "flex_direction": "row",
+          "padding": 0.0,
+          "margin": 0.0,
+          "gap": 0.0,
+          "flex_grow": 0.0,
+          "foreground": "#64748B",
+          "border_width": 0.0,
+          "font_scale": 1
+        },
+        "children": []
+      }
+    ]
+  }
+}

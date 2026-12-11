@@ -1,0 +1,24 @@
+name: crune
+version: 0.3.0
+
+authors:
+  - Crune Contributors
+
+description: |
+  An agent-first GUI library for Crystal with shared headless and GLFW desktop
+  modes. Build declarative widget trees, lay them out with Meta Yoga, render
+  through wgpu-native surfaces or offscreen software fallback, inspect the
+  accessibility tree as JSON, and drive interactions from deterministic scripts.
+
+crystal: ">= 1.18.0, < 2.0.0"
+
+license: MIT
+
+dependencies:
+  stumpy_png:
+    github: stumpycr/stumpy_png
+    version: ~> 5.0.1
+
+  wgpu:
+    github: raj/wgpu-cr
+    commit: 40bdc4994e74f41e70c1662ea71f6dad1887484b
