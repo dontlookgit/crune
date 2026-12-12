@@ -51,4 +51,33 @@ describe "Rounded rendering" do
       gpu.close
     end
   end
+
+  it "renders stroked rounded borders in both renderers" do
+    root = Crune::Box.new("root")
+    root << Crune::Box.new(
+      "ring",
+      width: 40.0,
+      height: 40.0,
+      radius: 12.0,
+      border: "#FFFFFF",
+      border_width: 2.0,
+    )
+
+    software = Crune::App.new(root, width: 60, height: 60,
+      renderer: Crune::SoftwareRenderer.new(Crune::Color::BLACK)).render
+
+    software.pixel(0, 20).r.should be > 0_u8
+    software.pixel(20, 20).should eq(Crune::Color::BLACK)
+    software.pixel(0, 0).should eq(Crune::Color::BLACK)
+
+    gpu = Crune::WgpuRenderer.new(Crune::Color::BLACK)
+    begin
+      hardware = Crune::App.new(root, width: 60, height: 60, renderer: gpu).render
+      [{0, 20}, {20, 20}, {0, 0}, {1, 5}].each do |(x, y)|
+        (software.pixel(x, y).r.to_i - hardware.pixel(x, y).r.to_i).abs.should be <= 3
+      end
+    ensure
+      gpu.close
+    end
+  end
 end

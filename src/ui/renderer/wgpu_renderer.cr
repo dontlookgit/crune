@@ -197,6 +197,29 @@ module Crune
       vertex_count : Int32,
       clip : Rect?
 
+    private record ImageCacheKey,
+      address : UInt64,
+      width : Int32,
+      height : Int32,
+      linearize : Bool
+
+    private record ImageCacheEntry,
+      pixels : Pixels,
+      texture : WGPU::Texture,
+      view : WGPU::TextureView
+
+    private record QuadRenderRun,
+      buffer : WGPU::Buffer,
+      ranges : Array(DrawRange)
+
+    private record ImageRenderRun,
+      buffer : WGPU::Buffer,
+      bind_group : WGPU::BindGroup,
+      clip : Rect?
+
+    IMAGE_CACHE_MAX_ENTRIES = 64
+    IMAGE_CACHE_MAX_BYTES   = 64_i64 * 1024 * 1024
+
     getter background : Color
     getter adapter_description : String?
     getter? initialized : Bool
@@ -222,6 +245,9 @@ module Crune
     @surface_image_pipeline : WGPU::RenderPipeline?
     @surface_image_bind_group_layout : WGPU::BindGroupLayout?
     @sampler : WGPU::Sampler?
+    @image_cache : Hash(ImageCacheKey, ImageCacheEntry)
+    @image_cache_order : Deque(ImageCacheKey)
+    @image_cache_bytes : Int64
     @target_texture : WGPU::Texture?
     @target_view : WGPU::TextureView?
     @target_width : Int32 = 0
@@ -235,6 +261,14 @@ module Crune
       @surface_height = 0
       @surface_frames_presented = 0
       @pixel_scale = 1.0
+      @image_cache = Hash(ImageCacheKey, ImageCacheEntry).new
+      @image_cache_order = Deque(ImageCacheKey).new
+      @image_cache_bytes = 0_i64
+    end
+
+    # Number of cached image textures (diagnostics and tests).
+    def image_cache_size : Int32
+      @image_cache.size
     end
 
     # Render a frame to the cached offscreen texture and read it back.
@@ -392,6 +426,7 @@ module Crune
     # Explicitly release cached GPU resources. Safe to call more than once.
     def close : Nil
       detach_surface
+      clear_image_cache
 
       @target_view.try &.release
       @target_texture.try &.release
@@ -619,17 +654,14 @@ module Crune
       )
 
       buffers = [] of WGPU::Buffer
-      textures = [] of WGPU::Texture
-      views = [] of WGPU::TextureView
       bind_groups = [] of WGPU::BindGroup
+      runs = [] of QuadRenderRun | ImageRenderRun
 
       begin
         quad_bind_group = device.create_bind_group(quad_layout, {0 => uniform_buffer})
         bind_groups << quad_bind_group
-        encoder = device.create_command_encoder
-        first_pass = true
-        index = 0
 
+        index = 0
         while index < ops.size
           op = ops[index]
           if op.is_a?(Quad)
@@ -649,14 +681,13 @@ module Crune
               label: "crune quad vertices",
             )
             buffers << buffer
-            run_quad_pass(encoder, view, width, height, linearize, first_pass, quad_pipeline, quad_bind_group, buffer, ranges)
-            first_pass = false
+            runs << QuadRenderRun.new(buffer, ranges)
           else
             image = op.as(ImagePaint)
             index += 1
-            texture, image_view = create_image_texture(device, image, linearize)
-            textures << texture
-            views << image_view
+            next if image.clip.try(&.empty?)
+
+            image_view = cached_image_view(device, image, linearize)
             image_bind_group = device.create_bind_group(
               image_layout,
               {0 => uniform_buffer, 1 => image_view, 2 => sampler},
@@ -669,104 +700,92 @@ module Crune
               label: "crune image vertices",
             )
             buffers << buffer
-            run_image_pass(encoder, view, width, height, linearize, first_pass, image_pipeline, image_bind_group, buffer, image.clip)
-            first_pass = false
+            runs << ImageRenderRun.new(buffer, image_bind_group, image.clip)
           end
         end
 
-        if first_pass
-          # Always clear at least once so stale frames never leak through.
-          run_quad_pass(encoder, view, width, height, linearize, true, quad_pipeline, quad_bind_group, nil, [] of DrawRange)
+        encoder = device.create_command_encoder
+        # One pass per frame. Switching pipelines inside a pass is much cheaper
+        # than beginning a new pass at every image boundary.
+        attachment = WGPU::ColorAttachment.new(view, clear_value: clear_color(linearize))
+        encoder.begin_render_pass([attachment]) do |pass|
+          runs.each do |run|
+            case run
+            when QuadRenderRun
+              pass.set_pipeline(quad_pipeline)
+              pass.set_bind_group(0, quad_bind_group)
+              pass.set_vertex_buffer(0, run.buffer)
+              full_scissor_set = false
+              run.ranges.each do |range|
+                if clip = range.clip
+                  scissor = scissor_bounds(clip, width, height)
+                  next unless scissor
+                  pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3])
+                  full_scissor_set = false
+                elsif !full_scissor_set
+                  pass.set_scissor_rect(0, 0, width, height)
+                  full_scissor_set = true
+                end
+                pass.draw(range.vertex_count, first_vertex: range.first_vertex)
+              end
+            when ImageRenderRun
+              pass.set_pipeline(image_pipeline)
+              pass.set_bind_group(0, run.bind_group)
+              pass.set_vertex_buffer(0, run.buffer)
+              if clip = run.clip
+                if scissor = scissor_bounds(clip, width, height)
+                  pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3])
+                  pass.draw(6)
+                end
+              else
+                pass.set_scissor_rect(0, 0, width, height)
+                pass.draw(6)
+              end
+            end
+          end
         end
-
         device.queue.submit(encoder.finish)
       ensure
         bind_groups.each &.release
-        views.each &.release
-        textures.each &.release
         buffers.each &.release
         uniform_buffer.release
       end
     end
 
-    private def run_quad_pass(
-      encoder : WGPU::CommandEncoder,
-      view : WGPU::TextureView,
-      width : Int32,
-      height : Int32,
+    # Return a cached texture view for `image`, uploading it on first use.
+    # Cache entries pin their `Pixels` so the data pointer cannot be reused
+    # while the texture is alive.
+    private def cached_image_view(
+      device : WGPU::Device,
+      image : ImagePaint,
       linearize : Bool,
-      clear : Bool,
-      pipeline : WGPU::RenderPipeline,
-      bind_group : WGPU::BindGroup,
-      buffer : WGPU::Buffer?,
-      ranges : Array(DrawRange),
-    ) : Nil
-      attachment = WGPU::ColorAttachment.new(
-        view,
-        clear_value: clear_color(linearize),
-        load_op: clear ? LibWGPU::LoadOp::Clear : LibWGPU::LoadOp::Load,
+    ) : WGPU::TextureView
+      pixels = image.pixels
+      key = ImageCacheKey.new(
+        pixels.data.to_unsafe.address,
+        pixels.width,
+        pixels.height,
+        linearize,
       )
-      encoder.begin_render_pass([attachment]) do |pass|
-        if vertex_buffer = buffer
-          pass.set_pipeline(pipeline)
-          pass.set_bind_group(0, bind_group)
-          pass.set_vertex_buffer(0, vertex_buffer)
-          full_scissor_set = false
-          ranges.each do |range|
-            if clip = range.clip
-              scissor = scissor_bounds(clip, width, height)
-              next unless scissor
-              pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3])
-              full_scissor_set = false
-            elsif !full_scissor_set
-              pass.set_scissor_rect(0, 0, width, height)
-              full_scissor_set = true
-            end
-            pass.draw(range.vertex_count, first_vertex: range.first_vertex)
-          end
-        end
+      if entry = @image_cache[key]?
+        @image_cache_order.delete(key)
+        @image_cache_order << key
+        return entry.view
       end
-    end
 
-    private def run_image_pass(
-      encoder : WGPU::CommandEncoder,
-      view : WGPU::TextureView,
-      width : Int32,
-      height : Int32,
-      linearize : Bool,
-      clear : Bool,
-      pipeline : WGPU::RenderPipeline,
-      bind_group : WGPU::BindGroup,
-      buffer : WGPU::Buffer,
-      clip : Rect?,
-    ) : Nil
-      attachment = WGPU::ColorAttachment.new(
-        view,
-        clear_value: clear_color(linearize),
-        load_op: clear ? LibWGPU::LoadOp::Clear : LibWGPU::LoadOp::Load,
-      )
-      encoder.begin_render_pass([attachment]) do |pass|
-        pass.set_pipeline(pipeline)
-        pass.set_bind_group(0, bind_group)
-        pass.set_vertex_buffer(0, buffer)
-        if clip
-          if scissor = scissor_bounds(clip, width, height)
-            pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3])
-            pass.draw(6)
-          end
-        else
-          pass.set_scissor_rect(0, 0, width, height)
-          pass.draw(6)
-        end
-      end
+      texture, view = create_image_texture(device, pixels, linearize)
+      @image_cache[key] = ImageCacheEntry.new(pixels, texture, view)
+      @image_cache_order << key
+      @image_cache_bytes += pixel_bytes(pixels)
+      evict_image_cache(key)
+      view
     end
 
     private def create_image_texture(
       device : WGPU::Device,
-      image : ImagePaint,
+      pixels : Pixels,
       linearize : Bool,
     ) : {WGPU::Texture, WGPU::TextureView}
-      pixels = image.pixels
       data = linearize ? linearized_rgba(pixels.data) : pixels.data
       texture = device.create_texture(
         pixels.width,
@@ -777,6 +796,37 @@ module Crune
       )
       device.queue.write_texture(texture, data, bytes_per_row: pixels.width * 4)
       {texture, texture.create_view(label: "crune image view")}
+    end
+
+    private def evict_image_cache(current : ImageCacheKey) : Nil
+      while @image_cache.size > IMAGE_CACHE_MAX_ENTRIES || @image_cache_bytes > IMAGE_CACHE_MAX_BYTES
+        key = @image_cache_order.shift?
+        break unless key
+        if key == current
+          @image_cache_order << key
+          break
+        end
+
+        entry = @image_cache.delete(key)
+        next unless entry
+        @image_cache_bytes -= pixel_bytes(entry.pixels)
+        entry.view.release
+        entry.texture.release
+      end
+    end
+
+    private def clear_image_cache : Nil
+      @image_cache.each_value do |entry|
+        entry.view.release
+        entry.texture.release
+      end
+      @image_cache.clear
+      @image_cache_order.clear
+      @image_cache_bytes = 0_i64
+    end
+
+    private def pixel_bytes(pixels : Pixels) : Int64
+      pixels.width.to_i64 * pixels.height.to_i64 * 4_i64
     end
 
     private def linearized_rgba(data : Bytes) : Bytes

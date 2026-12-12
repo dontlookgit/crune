@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- The wgpu renderer now caches image textures in a bounded LRU (64 entries /
+  64 MiB) instead of uploading them every frame, and records quads plus images
+  in a single render pass.
+- The software renderer bulk-fills rounded interiors and only evaluates the SDF
+  near corners/stroked bands, reducing large rounded-card and border cost.
+- See `TODO.md` for deferred performance, platform, and UX follow-ups.
+
 ## [1.2.0] - 2026-12-12
 
 Images, custom drawing, richer text and list behavior, overlays, and desktop

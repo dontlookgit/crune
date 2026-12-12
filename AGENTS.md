@@ -89,7 +89,12 @@ may take a few hundred milliseconds; they must remain in the default suite.
   shaded by the same SDF in WGSL and in `Quad#coverage`; keep the two in step.
   Images carry RGBA pixels, a destination rect, a normalized source window, and
   opacity/radius; the GPU path uses a textured pipeline and the software path a
-  bilinear blit.
+  bilinear or nearest blit.
+- `WgpuRenderer` records all quads and images into one render pass per frame and
+  caches image textures in a bounded LRU keyed by pixel-buffer identity and
+  linearization. Release the cache in `close`; never release cached textures in
+  the per-frame ensure path. Software fast paths (bulk rounded interiors, edge
+  bands) must preserve pixel parity with the full SDF at fractional scales.
 - Widget-specific visuals (checkbox marks, switch tracks, progress fills) come
   from `Node#decorations`. Content offsets such as indicators go through
   `label_offset_x`, and layout, `TextPainter`, and bitmap labels all honor it.

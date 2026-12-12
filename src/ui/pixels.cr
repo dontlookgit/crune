@@ -41,6 +41,9 @@ module Crune
 
   # An immutable 8-bit RGBA pixel buffer, row-major and top-down.
   #
+  # `data` is exposed for rendering and encoding but must be treated as
+  # read-only; the GPU image cache keys on the buffer address.
+  #
   # Pixels carry no GPU or window dependency, so images can be decoded and
   # inspected in headless tests. Both renderers consume the same buffer.
   struct Pixels

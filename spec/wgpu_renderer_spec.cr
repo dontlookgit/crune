@@ -73,9 +73,59 @@ describe Crune::WgpuRenderer do
     renderer = Crune::WgpuRenderer.new
     begin
       app = Crune::App.new(root, width: 40, height: 40, renderer: renderer)
+      renderer.image_cache_size.should eq(0)
       frame = app.render
       frame.pixel(5, 5).should eq(Crune::Color.new(0, 200, 255))
       frame.pixel(25, 25).should eq(Crune::Color.new(0, 0, 0))
+      renderer.image_cache_size.should eq(1)
+
+      app.render
+      renderer.image_cache_size.should eq(1)
+    ensure
+      renderer.close
+    end
+    renderer.image_cache_size.should eq(0)
+  end
+
+  it "batches quads and images into one ordered pass" do
+    root = Crune::Box.new(id: "root", direction: :column, padding: 0.0, background: "#000000")
+    root << Crune::Box.new(
+      "backdrop",
+      position: :absolute,
+      top: 0.0,
+      left: 0.0,
+      width: 40.0,
+      height: 40.0,
+      background: "#FF0000",
+    )
+    root << Crune::Image.new(
+      "image",
+      Crune::Pixels.solid(2, 2, Crune::Color.new(0, 200, 0, 255)),
+      position: :absolute,
+      top: 10.0,
+      left: 10.0,
+      width: 20.0,
+      height: 20.0,
+      fit: :fill,
+    )
+    root << Crune::Box.new(
+      "cover",
+      position: :absolute,
+      top: 0.0,
+      left: 0.0,
+      width: 20.0,
+      height: 20.0,
+      background: "#0000FF",
+    )
+
+    renderer = Crune::WgpuRenderer.new
+    begin
+      app = Crune::App.new(root, width: 40, height: 40, renderer: renderer)
+      frame = app.render
+
+      frame.pixel(25, 25).should eq(Crune::Color.new(0, 200, 0))
+      frame.pixel(15, 15).should eq(Crune::Color.new(0, 0, 255))
+      frame.pixel(35, 35).should eq(Crune::Color.new(255, 0, 0))
     ensure
       renderer.close
     end

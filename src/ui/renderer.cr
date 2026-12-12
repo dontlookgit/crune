@@ -212,19 +212,81 @@ module Crune
       end
       return if right <= left || bottom <= top
 
-      (top...bottom).each do |pixel_y|
-        (left...right).each do |pixel_x|
-          coverage = quad.coverage(pixel_x + 0.5, pixel_y + 0.5)
-          next if coverage <= 0.0
+      radius = quad.effective_radius
+      stroke = quad.stroke
+      integer_rect = integer_quad?(quad.rect)
+      band = Math.max(1, (stroke + 2.0).ceil.to_i)
 
-          if coverage >= 1.0 && quad.color.a == 255
-            canvas.set(pixel_x, pixel_y, rgba(quad.color))
+      (top...bottom).each do |pixel_y|
+        y_center = pixel_y + 0.5
+
+        if stroke <= 0.0
+          # Fully interior rows of an integer-aligned filled rounded box are
+          # opaque across the whole clipped span; skip the SDF for them.
+          if integer_rect && y_center >= quad.rect.y + radius && y_center <= quad.rect.bottom - radius
+            fill_span(canvas, pixel_y, left, right, quad.color)
           else
-            color = coverage >= 1.0 ? quad.color : quad.color.fade(coverage)
-            canvas.set(pixel_x, pixel_y, rgba(color).over(canvas.get(pixel_x, pixel_y)))
+            fill_shaped_row(canvas, quad, pixel_y, left, right)
+          end
+        else
+          # Corner and horizontal-border rows need the full SDF; middle rows
+          # only have coverage in narrow bands near the left/right edges.
+          if y_center < quad.rect.y + radius + band || y_center > quad.rect.bottom - radius - band
+            fill_shaped_row(canvas, quad, pixel_y, left, right)
+          elsif right - left <= band * 2
+            fill_shaped_row(canvas, quad, pixel_y, left, right)
+          else
+            fill_shaped_row(canvas, quad, pixel_y, left, left + band)
+            fill_shaped_row(canvas, quad, pixel_y, right - band, right)
           end
         end
       end
+    end
+
+    private def fill_shaped_row(
+      canvas : StumpyCore::Canvas,
+      quad : Quad,
+      pixel_y : Int32,
+      x_start : Int32,
+      x_end : Int32,
+    ) : Nil
+      return if x_end <= x_start
+      (x_start...x_end).each do |pixel_x|
+        coverage = quad.coverage(pixel_x + 0.5, pixel_y + 0.5)
+        next if coverage <= 0.0
+
+        if coverage >= 1.0 && quad.color.a == 255
+          canvas.set(pixel_x, pixel_y, rgba(quad.color))
+        else
+          color = coverage >= 1.0 ? quad.color : quad.color.fade(coverage)
+          canvas.set(pixel_x, pixel_y, rgba(color).over(canvas.get(pixel_x, pixel_y)))
+        end
+      end
+    end
+
+    private def fill_span(
+      canvas : StumpyCore::Canvas,
+      pixel_y : Int32,
+      x_start : Int32,
+      x_end : Int32,
+      color : Color,
+    ) : Nil
+      return if x_end <= x_start
+      source = rgba(color)
+      if color.a == 255
+        canvas.pixels.fill(source, pixel_y * canvas.width + x_start, x_end - x_start)
+      else
+        (x_start...x_end).each do |pixel_x|
+          canvas.set(pixel_x, pixel_y, source.over(canvas.get(pixel_x, pixel_y)))
+        end
+      end
+    end
+
+    private def integer_quad?(rect : Rect) : Bool
+      (rect.x - rect.x.round).abs < 1e-6 &&
+        (rect.y - rect.y.round).abs < 1e-6 &&
+        (rect.right - rect.right.round).abs < 1e-6 &&
+        (rect.bottom - rect.bottom.round).abs < 1e-6
     end
 
     private def fill_pixel_rect(canvas : StumpyCore::Canvas, x : Int32, y : Int32, width : Int32, height : Int32, color : Color, clip : Rect? = nil) : Nil

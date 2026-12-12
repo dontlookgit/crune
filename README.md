@@ -904,9 +904,12 @@ shader and `Quad#coverage`. Textured images use a second WGSL pipeline and a
 bilinear software blit with the same source window. Headless wgpu copies into a
 256-byte-row-aligned staging buffer, strips padding, and returns a frame;
 windowed mode presents the surface texture. Targets, pipelines, and devices are
-cached between frames. The software renderer uses bulk row writes for opaque
-rectangles and a nearest fast path for aligned 1:1 images. `VirtualList` keeps
-row layout cached and only re-lays out new or resized rows.
+cached between frames; image textures use a bounded LRU cache. The wgpu renderer
+records quads and images into one render pass per frame. The software renderer
+uses bulk row writes for opaque rectangles and rounded interiors, evaluates the
+SDF only near rounded/stroked edges, and uses a nearest fast path for aligned
+1:1 images. `VirtualList` keeps row layout cached and only re-lays out new or
+resized rows.
 
 ## Current scope
 
