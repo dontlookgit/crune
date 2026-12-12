@@ -6,7 +6,7 @@ Guidance for coding agents working in the Crune repository.
 
 Crune is a Crystal GUI library with one widget tree shared by a GLFW/WebGPU
 desktop loop and a deterministic headless renderer. The release target is the
-v1.1 API documented in `README.md`.
+v1.2 API documented in `README.md`.
 
 Keep these boundaries intact:
 
@@ -56,6 +56,8 @@ may take a few hundred milliseconds; they must remain in the default suite.
 - Focus is represented both by `App#focused_node_id` and `Node#state.focused`;
   keep them in sync through `App#focus`/`clear_focus`.
 - Queued input is applied on `tick` or `advance_time`, never at enqueue time.
+  Synthetic pointer input (`App#pointer_down/move/up`) follows the same rule;
+  text selection drags enqueue `SelectText`.
 - Bitmap-fallback metrics must remain byte-for-byte compatible with the original
   5×7 path when no font is registered.
 - Headless tests must not initialize GLFW. GPU initialization is lazy.
@@ -66,22 +68,44 @@ may take a few hundred milliseconds; they must remain in the default suite.
   initial value it passes in.
 - `App#layout!` re-indexes the tree, raises on duplicate ids, and drops a focus
   id that no longer exists. Queued events for missing or disabled nodes are
-  skipped.
+  skipped. It runs `post_layout`, then `late_post_layout`, then computes clips.
 - `disabled` is inherited: check `effectively_disabled?`, never the flag alone.
+- `Node#visible == false` hides the whole subtree from paint, hit testing, Tab
+  order, and queued key/text/IME dispatch. Use `visible_in_tree?` to test
+  ancestors too. `paint_children` sorts by `z_index` (stable), and hit testing
+  follows paint order so the highest/last drawn node wins.
+- `Node#on_paint`, `Canvas`, and `Shape` emit logical, node-local draw calls.
+  `QuadBuilder` converts them to `PaintOp`s in render-target pixels.
+- Scroll views set `stick_bottom` only when the user was already at the bottom.
+  `VirtualList` lays out visible rows with its own `LayoutEngine` during
+  `post_layout`; rows must have stable, index-based ids.
+- Popups position themselves in `late_post_layout`, after scroll translation
+  and normal layout are final.
 
 ## Widgets and rendering
 
 - Shared rasterization goes through `QuadBuilder`. Both renderers draw its
-  quad list. Rounded and stroked shapes carry `radius`/`stroke` and are shaded
-  by the same SDF in WGSL and in `Quad#coverage`; keep the two in step.
+  `PaintOp` list. Rounded and stroked shapes carry `radius`/`stroke` and are
+  shaded by the same SDF in WGSL and in `Quad#coverage`; keep the two in step.
+  Images carry RGBA pixels, a destination rect, a normalized source window, and
+  opacity/radius; the GPU path uses a textured pipeline and the software path a
+  bilinear blit.
 - Widget-specific visuals (checkbox marks, switch tracks, progress fills) come
   from `Node#decorations`. Content offsets such as indicators go through
   `label_offset_x`, and layout, `TextPainter`, and bitmap labels all honor it.
+  Foreground overlays such as scroll fades come from `Node#overlays` and paint
+  after descendants. `QuadBuilder` only calls these hooks when
+  `has_decorations?`/`has_overlays?`/`has_paint_ops?` is true, so override the
+  matching predicate when adding a visual hook.
 - `Quad#clip` and glyph/quad coordinates in `QuadBuilder` are physical pixels.
 - Keep `TextMetrics` (layout) and `TextPainter` (rendering) in agreement.
   Layout measures `Node#measure_text` (default: `text_for_render`). `TextInput`
   measures its placeholder or a fixed sample, never the typed value, so its
-  frame stays stable while typing.
+  frame stays stable while typing. `text_align`, `letter_spacing`, `max_lines`,
+  and `ellipsis` must be applied in both paths.
+- Secure `TextInput` values render masked and are redacted by
+  `Node#snapshot_value`; `input_value` keeps the real value for editing and
+  clipboard logic.
 - Tree snapshots are part of the public API. Add new fields carefully and keep
   `JSON::Serializable` round trips working.
 
@@ -102,6 +126,14 @@ Add specs for every behavior change. Existing coverage lives in:
 - `spec/style_spec.cr`, `spec/shape_spec.cr` — flex options, wrapping, radius
 - `spec/controls_spec.cr` — checkbox, switch, progress bar, disabled state
 - `spec/selector_spec.cr`, `spec/agent_spec.cr` — selectors, flows, MCP, CLI
+- `spec/drawing_spec.cr` — pixels, image fits, canvas/shape painting
+- `spec/typography_spec.cr` — alignment, spacing, clamping, weight variants
+- `spec/text_editing_spec.cr` — multiline, secure, selection, undo, IME, textarea
+- `spec/overlay_spec.cr` — z-order, popups, menus, modals, sticky scrolling,
+  virtual lists
+- `spec/desktop_spec.cr` — dark-mode override, single-instance locks, cursors,
+  icons, drop events, tray availability
+- `spec/dsl_features_spec.cr` — new DSL widget helpers
 
 `Spec.before_each` clears the global font registry. Register fonts inside each
 spec that needs real metrics and do not rely on registration order.
@@ -120,6 +152,10 @@ crystal run examples/hello.cr -- \
   --headless --script examples/hello-flow.json \
   --screenshot examples/showcase/counter.png \
   --dump-tree examples/showcase/counter-tree.json
+
+crystal run examples/features.cr -- \
+  --headless --screenshot examples/showcase/features.png \
+  --dump-tree examples/showcase/features-tree.json
 ```
 
 `examples/showcase/` holds every image and tree dump used by the README.

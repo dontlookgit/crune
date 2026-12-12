@@ -1,5 +1,6 @@
 require "./events"
 require "./spring"
+require "./pixels"
 require "./node"
 require "./layout"
 require "./layout/yoga_layout"
@@ -58,12 +59,21 @@ module Crune
     @dirty = false
     @frame_handlers = [] of Proc(Nil)
     @key_handlers = [] of Proc(KeyPress, Nil)
+    @close_handlers = [] of Proc(Nil)
+    @drop_handlers = [] of Proc(Array(String), Nil)
     @window_hover_id : String?
     @window_pressed_id : String?
+    @window_left_down = false
+    @text_select_id : String?
+    @text_select_anchor : Int32?
+    @text_select_cursor : Int32?
     @focused_node_id : String?
     @clipboard_text : String = ""
     @clipboard_window : GlfwWindow?
     @window : GlfwWindow?
+    @window_icon : Pixels?
+    @preferred_cursor : Cursor?
+    @close_requested = false
 
     def initialize(
       @root : Node,
@@ -82,9 +92,16 @@ module Crune
       @time = Time::Span.zero
       @window_hover_id = nil
       @window_pressed_id = nil
+      @window_left_down = false
+      @text_select_id = nil
+      @text_select_anchor = nil
+      @text_select_cursor = nil
       @focused_node_id = nil
       @clipboard_window = nil
       @window = nil
+      @window_icon = nil
+      @preferred_cursor = nil
+      @close_requested = false
       validate_tree!
       layout!
     end
@@ -107,10 +124,11 @@ module Crune
     end
 
     # Deepest node under a framebuffer-space point. With `interactive_only`,
-    # only buttons and nodes with click handlers participate.
+    # only buttons and nodes with click handlers participate. Nodes are visited
+    # in paint order, so higher `z_index` siblings and overlays win.
     def hit_test(x : Float64, y : Float64, *, interactive_only : Bool = false) : Node?
       target = nil
-      @root.each_node do |node|
+      @root.each_node_paint_order do |node|
         next unless clip_contains?(node, x, y)
         if node.frame.contains?(x, y) && (!interactive_only || node.interactive?)
           target = node
@@ -257,6 +275,27 @@ module Crune
       @events.enqueue(Press.new)
     end
 
+    # Feed a synthetic primary-button press in logical window pixels.
+    def pointer_down(x : Float64, y : Float64) : Nil
+      bridge_mouse_button(
+        GlfwMouseButtonEvent.new(GlfwWindow::MOUSE_BUTTON_LEFT, GlfwWindow::PRESS, 0, x, y)
+      )
+    end
+
+    # Move the synthetic pointer. While dragging a text input this extends the
+    # selection.
+    def pointer_move(x : Float64, y : Float64) : Nil
+      bridge_pointer_move(x, y)
+    end
+
+    # Release the synthetic primary button. A matching press/release is queued
+    # as a `Click`.
+    def pointer_up(x : Float64, y : Float64) : Nil
+      bridge_mouse_button(
+        GlfwMouseButtonEvent.new(GlfwWindow::MOUSE_BUTTON_LEFT, GlfwWindow::RELEASE, 0, x, y)
+      )
+    end
+
     # Queue replacing a text input's whole value (and moving the caret to the
     # end). Applied on tick, like typing.
     def fill(node_id : String, text : String) : Nil
@@ -265,6 +304,33 @@ module Crune
         raise ArgumentError.new("node #{node_id.inspect} is not a text input")
       end
       @events.enqueue(ReplaceText.new(text, node_id))
+    end
+
+    # Read the system clipboard in windowed mode, or the in-memory clipboard in
+    # headless mode.
+    def clipboard : String
+      read_clipboard
+    end
+
+    # Write the system clipboard in windowed mode, or the in-memory clipboard
+    # in headless mode.
+    def clipboard=(text : String) : String
+      write_clipboard(text)
+      text
+    end
+
+    # Queue an IME composition update for a text input. Platform IME backends
+    # call this while composing; the value is visible through `TextInput#preedit`.
+    def ime_preedit(text : String, node_id : String? = nil) : Nil
+      node(node_id) if node_id
+      @events.enqueue(ImePreedit.new(text, node_id))
+    end
+
+    # Queue committing an IME composition string into the target (or focused)
+    # text input.
+    def ime_commit(text : String, node_id : String? = nil) : Nil
+      node(node_id) if node_id
+      @events.enqueue(ImeCommit.new(text, node_id))
     end
 
     # Immediately move accessibility focus. Normally clicking or a targeted key
@@ -349,6 +415,52 @@ module Crune
       }
     end
 
+    # Register a callback invoked when the window is closing (title-bar close or
+    # `App#close`). All handlers run once before the loop returns.
+    def on_close(&handler : -> _) : Nil
+      @close_handlers << -> {
+        handler.call
+        nil
+      }
+    end
+
+    # Register a callback for files dropped onto the window.
+    def on_drop(&handler : Array(String) -> _) : Nil
+      @drop_handlers << ->(paths : Array(String)) {
+        handler.call(paths)
+        nil
+      }
+    end
+
+    # Ask a running windowed loop to exit at the next frame.
+    def close : Nil
+      @close_requested = true
+    end
+
+    getter window_icon : Pixels?
+
+    # Set the window/taskbar icon. Applied immediately when a window is open.
+    def window_icon=(pixels : Pixels?) : Pixels?
+      @window_icon = pixels
+      if window = @window
+        window.window_icon = pixels if pixels
+      end
+      pixels
+    end
+
+    # Set the mouse cursor immediately and remember it for the next window.
+    # The windowed loop otherwise derives it from the hovered node's
+    # `style.cursor`.
+    def cursor=(cursor : Cursor | Symbol | String) : Cursor
+      parsed = Cursor.parse(cursor)
+      @preferred_cursor = parsed
+      if window = @window
+        window.cursor = parsed
+      else
+        parsed
+      end
+    end
+
     # Assigning a theme remaps the standard tokens immediately.
     def theme=(theme : Theme) : Theme
       apply_theme(theme)
@@ -358,6 +470,7 @@ module Crune
       validate_tree!
       @layout_engine.layout(@root, @viewport)
       @root.each_node(&.post_layout)
+      @root.each_node(&.late_post_layout)
       @root.apply_clip
     end
 
@@ -425,6 +538,17 @@ module Crune
 
       @window = window
       @clipboard_window = window
+      @close_requested = false
+      window.window_icon = @window_icon.not_nil! if @window_icon
+      window.cursor = @preferred_cursor.not_nil! if @preferred_cursor
+      window.on_close = -> {
+        @close_requested = true
+        nil
+      }
+      window.on_drop = ->(paths : Array(String)) {
+        @events.enqueue(Drop.new(paths))
+        nil
+      }
       logical_width = window.window_width
       logical_height = window.window_height
       resize_to(logical_width, logical_height)
@@ -467,7 +591,7 @@ module Crune
       frame_index = 0
       last_frame = monotonic_now
 
-      until window.should_close?
+      until window.should_close? || @close_requested
         break if max_frames && frame_index >= max_frames
 
         window.poll_events
@@ -493,6 +617,8 @@ module Crune
         idle = frame_seconds - elapsed
         sleep(idle.seconds) if idle > 0.0
       end
+
+      @close_handlers.each &.call if window.should_close? || @close_requested
     ensure
       window.on_resize = nil
       window.on_cursor_pos = nil
@@ -500,8 +626,14 @@ module Crune
       window.on_key = nil
       window.on_char = nil
       window.on_scroll = nil
+      window.on_close = nil
+      window.on_drop = nil
       @window_hover_id = nil
       @window_pressed_id = nil
+      @window_left_down = false
+      @text_select_id = nil
+      @text_select_anchor = nil
+      @text_select_cursor = nil
       apply_hover(nil)
       apply_press(nil)
       clear_focus
@@ -534,6 +666,8 @@ module Crune
     end
 
     private def bridge_pointer_move(x : Float64, y : Float64) : Nil
+      update_cursor(x, y)
+      continue_text_selection(x, y) if @window_left_down
       target = hit_test(x, y, interactive_only: true)
       target_id = target.try(&.id)
       return if target_id == @window_hover_id
@@ -542,16 +676,58 @@ module Crune
       @events.enqueue(Hover.new(target_id))
     end
 
+    private def start_text_selection(x : Float64, y : Float64) : Nil
+      target = hit_test(x, y)
+      unless target && target.role == "text_input" && !target.effectively_disabled?
+        @text_select_id = nil
+        @text_select_anchor = nil
+        @text_select_cursor = nil
+        return
+      end
+
+      index = target.index_at(x, y)
+      @text_select_id = target.id
+      @text_select_anchor = index
+      @text_select_cursor = index
+      @events.enqueue(SelectText.new(target.id, index, index))
+    end
+
+    private def continue_text_selection(x : Float64, y : Float64) : Nil
+      return unless id = @text_select_id
+      return unless anchor = @text_select_anchor
+      target = find_node(id)
+      return unless target
+
+      index = target.index_at(x, y)
+      return if index == @text_select_cursor
+      @text_select_cursor = index
+      @events.enqueue(SelectText.new(id, anchor, index))
+    end
+
+    # Cursor reflects the topmost node under the pointer (interactive or not).
+    private def update_cursor(x : Float64, y : Float64) : Nil
+      window = @window
+      return unless window
+      target = hit_test(x, y)
+      window.cursor = target.try(&.effective_cursor) || Cursor::Default
+    end
+
     private def bridge_mouse_button(event : GlfwMouseButtonEvent) : Nil
       bridge_pointer_move(event.x, event.y)
       return unless event.button == GlfwWindow::MOUSE_BUTTON_LEFT
 
       case event.action
       when GlfwWindow::PRESS
+        @window_left_down = true
         pressed_id = hit_test(event.x, event.y, interactive_only: true).try(&.id)
         @window_pressed_id = pressed_id
         @events.enqueue(Press.new(pressed_id)) if pressed_id
+        start_text_selection(event.x, event.y)
       when GlfwWindow::RELEASE
+        @window_left_down = false
+        @text_select_id = nil
+        @text_select_anchor = nil
+        @text_select_cursor = nil
         pressed_id = @window_pressed_id
         @window_pressed_id = nil
         @events.enqueue(Press.new) if pressed_id
@@ -595,7 +771,11 @@ module Crune
       end
       @index = index
       if id = @focused_node_id
-        @focused_node_id = nil unless index.has_key?(id)
+        target = index[id]?
+        if target.nil? || !target.visible_in_tree? || target.effectively_disabled?
+          @root.each_node { |node| node.state.focused = false }
+          @focused_node_id = nil
+        end
       end
     end
 
@@ -655,6 +835,28 @@ module Crune
             target.replace_text(event.text)
             @dirty = true
           end
+        when ImePreedit
+          input = target || focused_node
+          if input && input.visible_in_tree? && !input.effectively_disabled?
+            focus(input.id) unless input.focused?
+            input.preedit = event.text
+            @dirty = true
+          end
+        when ImeCommit
+          input = target || focused_node
+          if input && input.visible_in_tree? && !input.effectively_disabled?
+            focus(input.id) unless input.focused?
+            input.commit_preedit(event.text)
+            @dirty = true
+          end
+        when Drop
+          @drop_handlers.each &.call(event.paths)
+        when SelectText
+          if target && target.visible_in_tree? && !target.effectively_disabled?
+            focus(target.id) unless target.focused?
+            target.select_range(event.anchor, event.cursor)
+            @dirty = true
+          end
         else
           raise "unsupported event #{event.class}"
         end
@@ -676,6 +878,7 @@ module Crune
           focused_node
         end
       return unless target
+      return unless target.visible_in_tree?
       return if target.effectively_disabled?
 
       if target.role == "text_input" && handle_clipboard_shortcut(target, event)
@@ -690,6 +893,7 @@ module Crune
       target = event.node_id.try { |id| find_node(id) } || focused_node
       return unless target
       return unless target.role == "text_input"
+      return unless target.visible_in_tree?
       return if target.effectively_disabled?
 
       focus(target.id) unless target.focused?
@@ -701,10 +905,34 @@ module Crune
 
       case event.key.downcase
       when "c"
-        write_clipboard(target.input_value || "")
+        write_clipboard(target.selected_text || target.copyable_text || "")
+        true
+      when "x"
+        if text = target.selected_text
+          write_clipboard(text)
+          target.delete_selection
+          @dirty = true
+        end
         true
       when "v"
         target.insert_text(read_clipboard)
+        @dirty = true
+        true
+      when "a"
+        target.select_all
+        @dirty = true
+        true
+      when "z"
+        if modifier_pressed?(event, "shift")
+          target.redo
+        else
+          target.undo
+        end
+        @dirty = true
+        true
+      when "y"
+        target.redo
+        @dirty = true
         true
       else
         false
@@ -748,7 +976,7 @@ module Crune
 
     private def scroll_target_at(x : Float64, y : Float64) : Node?
       target = nil
-      @root.each_node do |node|
+      @root.each_node_paint_order do |node|
         if node.scrollable? && clip_contains?(node, x, y) && node.frame.contains?(x, y)
           target = node
         end

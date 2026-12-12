@@ -182,7 +182,7 @@
             "frame": {
               "x": 244.0,
               "y": 24.0,
-              "width": 647.0,
+              "width": 645.0,
               "height": 58.0
             },
             "clip": {
@@ -207,16 +207,16 @@
           {
             "id": "version",
             "role": "text",
-            "label": "v1.1.0",
+            "label": "v1.2.0",
             "state": {
               "hovered": false,
               "focused": false,
               "pressed": false
             },
             "frame": {
-              "x": 905.0,
+              "x": 903.0,
               "y": 24.0,
-              "width": 31.0,
+              "width": 33.0,
               "height": 58.0
             },
             "clip": {

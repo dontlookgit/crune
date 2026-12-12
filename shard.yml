@@ -1,13 +1,14 @@
 name: crune
-version: 1.1.0
+version: 1.2.0
 
 authors:
   - Crune Contributors
 
 description: |
   An agent-first GUI library for Crystal with shared headless and GLFW desktop
-  modes. Build UIs with a declarative DSL, theme tokens, clipped scrolling, text
-  input, focus management, Yoga layout, real FreeType fonts, and wgpu-native or
+  modes. Build UIs with a declarative DSL, theme tokens, clipped scrolling,
+  virtualized lists, text input, focus management, Yoga layout, real FreeType
+  fonts, images and custom drawing, overlays and popups, and wgpu-native or
   software rendering. Inspect the accessibility tree as JSON and drive
   deterministic interactions from scripts.
 

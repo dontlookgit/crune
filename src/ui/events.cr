@@ -70,6 +70,45 @@ module Crune
     end
   end
 
+  # Update an in-progress IME composition. The target defaults to the focused
+  # text input.
+  class ImePreedit < Event
+    getter text : String
+
+    def initialize(@text : String, node_id : String? = nil)
+      super(node_id)
+    end
+  end
+
+  # Commit a composed IME string into the target (or focused) text input.
+  class ImeCommit < Event
+    getter text : String
+
+    def initialize(@text : String, node_id : String? = nil)
+      super(node_id)
+    end
+  end
+
+  # Files dropped onto the window. Handled by `App#on_drop` callbacks.
+  class Drop < Event
+    getter paths : Array(String)
+
+    def initialize(@paths : Array(String))
+      super(nil)
+    end
+  end
+
+  # Update a text input's selection from a pointer drag. Indices are character
+  # offsets into the value.
+  class SelectText < Event
+    getter anchor : Int32
+    getter cursor : Int32
+
+    def initialize(node_id : String, @anchor : Int32, @cursor : Int32)
+      super(node_id)
+    end
+  end
+
   # A small FIFO queue that is completely independent of any windowing system.
   class EventQueue
     include Enumerable(Event)

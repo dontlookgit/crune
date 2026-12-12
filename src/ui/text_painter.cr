@@ -22,13 +22,16 @@ module Crune
       text = node.text_for_render
       lines = BitmapFont.lines(text)
       line_height = font.line_height(size)
-      block_width = font.measure_width(text, size)
+      spacing = style.letter_spacing * factor
+      block_width = lines.max_of { |line| font.measure_width(line, size, spacing) }
       block_height = lines.size.to_f64 * line_height
       frame_x = node.frame.x * factor
       frame_y = node.frame.y * factor
       frame_width = node.frame.width * factor
       frame_height = node.frame.height * factor
       padding = style.content_inset * factor
+      label_offset = node.label_offset_x * factor
+      content_width = Math.max(0.0, frame_width - padding * 2.0 - label_offset)
 
       start_x, start_y =
         if node.role == "button"
@@ -38,22 +41,29 @@ module Crune
           }
         else
           {
-            frame_x + padding + node.label_offset_x * factor,
+            frame_x + padding + label_offset,
             frame_y + padding,
           }
         end
 
       lines.each_with_index do |line, index|
-        line_width = font.measure_width(line, size)
+        line_width = font.measure_width(line, size, spacing)
         line_x =
           if node.role == "button"
             start_x + (block_width - line_width) / 2.0
           else
-            start_x
+            case style.text_align
+            when .center?
+              start_x + (content_width - line_width) / 2.0
+            when .end?
+              start_x + content_width - line_width
+            else
+              start_x
+            end
           end
         baseline = start_y + font.ascent(size) + index.to_f64 * line_height
 
-        font.each_glyph_run(line, size, line_x, baseline) do |x, y, width, height, alpha|
+        font.each_glyph_run(line, size, line_x, baseline, spacing) do |x, y, width, height, alpha|
           yield x, y, width, height, alpha
         end
       end

@@ -89,7 +89,9 @@ module Crune
       end
 
       padding = node.style.content_inset
-      if node.draws_label?
+      if intrinsic = node.intrinsic_size
+        intrinsic[0] + padding * 2.0
+      elsif node.draws_label?
         TextMetrics.width(node.measure_text, node.style) + node.label_offset_x + padding * 2.0
       else
         container_intrinsic_width(node, available_height)
@@ -127,7 +129,9 @@ module Crune
       end
 
       padding = node.style.content_inset
-      if node.draws_label?
+      if intrinsic = node.intrinsic_size
+        intrinsic[1] + padding * 2.0
+      elsif node.draws_label?
         Math.max(TextMetrics.height(node.measure_text, node.style), node.min_content_height) + padding * 2.0
       else
         container_natural_height(node, available_width)

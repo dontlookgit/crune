@@ -94,8 +94,97 @@ module Crune
       end
 
       canvas = StumpyCore::Canvas.new(width, height, rgba(@background))
-      QuadBuilder.build(root, 1.0).each { |quad| draw_quad(canvas, quad) }
+      QuadBuilder.build(root, 1.0).each { |op| draw_op(canvas, op) }
       Frame.new(canvas)
+    end
+
+    private def draw_op(canvas : StumpyCore::Canvas, op : PaintOp) : Nil
+      case op
+      when Quad
+        draw_quad(canvas, op)
+      when ImagePaint
+        draw_image(canvas, op)
+      end
+    end
+
+    private def draw_image(canvas : StumpyCore::Canvas, image : ImagePaint) : Nil
+      destination = image.rect
+      return if destination.empty?
+
+      left = Math.max(destination.x.floor.to_i, 0)
+      top = Math.max(destination.y.floor.to_i, 0)
+      right = Math.min(destination.right.ceil.to_i, canvas.width)
+      bottom = Math.min(destination.bottom.ceil.to_i, canvas.height)
+      if clip = image.clip
+        clip_left, clip_top, clip_right, clip_bottom = pixel_bounds(clip)
+        left = Math.max(left, clip_left)
+        top = Math.max(top, clip_top)
+        right = Math.min(right, clip_right)
+        bottom = Math.min(bottom, clip_bottom)
+      end
+      return if right <= left || bottom <= top
+
+      pixels = image.pixels
+      if image.radius <= 0.0 && image.opacity >= 1.0 &&
+         image.source_x == 0.0 && image.source_y == 0.0 &&
+         image.source_width == 1.0 && image.source_height == 1.0 &&
+         (destination.x - destination.x.round).abs < 0.001 &&
+         (destination.y - destination.y.round).abs < 0.001 &&
+         (destination.width - pixels.width).abs < 0.01 &&
+         (destination.height - pixels.height).abs < 0.01
+        draw_image_nearest(canvas, image, left, top, right, bottom)
+        return
+      end
+
+      mask = image.radius > 0.0 ? Quad.new(destination, Color::WHITE, nil, image.radius) : nil
+
+      (top...bottom).each do |pixel_y|
+        (left...right).each do |pixel_x|
+          u = image.source_x + ((pixel_x + 0.5 - destination.x) / destination.width) * image.source_width
+          v = image.source_y + ((pixel_y + 0.5 - destination.y) / destination.height) * image.source_height
+          color = image.pixels.sample(u, v)
+          next if color.a == 0
+
+          color = color.fade(image.opacity)
+          if mask
+            coverage = mask.coverage(pixel_x + 0.5, pixel_y + 0.5)
+            next if coverage <= 0.0
+            color = color.fade(coverage)
+          end
+
+          if color.a == 255
+            canvas.set(pixel_x, pixel_y, rgba(color))
+          else
+            canvas.set(pixel_x, pixel_y, rgba(color).over(canvas.get(pixel_x, pixel_y)))
+          end
+        end
+      end
+    end
+
+    private def draw_image_nearest(
+      canvas : StumpyCore::Canvas,
+      image : ImagePaint,
+      left : Int32,
+      top : Int32,
+      right : Int32,
+      bottom : Int32,
+    ) : Nil
+      pixels = image.pixels
+      destination = image.rect
+
+      (top...bottom).each do |pixel_y|
+        source_y = (pixel_y + 0.5 - destination.y).floor.to_i.clamp(0, pixels.height - 1)
+        (left...right).each do |pixel_x|
+          source_x = (pixel_x + 0.5 - destination.x).floor.to_i.clamp(0, pixels.width - 1)
+          color = pixels.pixel(source_x, source_y)
+          next if color.a == 0
+          if color.a == 255
+            canvas.set(pixel_x, pixel_y, rgba(color))
+          else
+            canvas.set(pixel_x, pixel_y, rgba(color).over(canvas.get(pixel_x, pixel_y)))
+          end
+        end
+      end
     end
 
     private def draw_quad(canvas : StumpyCore::Canvas, quad : Quad) : Nil
@@ -128,8 +217,12 @@ module Crune
           coverage = quad.coverage(pixel_x + 0.5, pixel_y + 0.5)
           next if coverage <= 0.0
 
-          color = coverage >= 1.0 ? quad.color : quad.color.fade(coverage)
-          canvas.set(pixel_x, pixel_y, rgba(color).over(canvas.get(pixel_x, pixel_y)))
+          if coverage >= 1.0 && quad.color.a == 255
+            canvas.set(pixel_x, pixel_y, rgba(quad.color))
+          else
+            color = coverage >= 1.0 ? quad.color : quad.color.fade(coverage)
+            canvas.set(pixel_x, pixel_y, rgba(color).over(canvas.get(pixel_x, pixel_y)))
+          end
         end
       end
     end
@@ -152,6 +245,13 @@ module Crune
       return if clipped_right <= clipped_left || clipped_bottom <= clipped_top
 
       source = rgba(color)
+      if color.a == 255
+        (clipped_top...clipped_bottom).each do |pixel_y|
+          canvas.pixels.fill(source, pixel_y * canvas.width + clipped_left, clipped_right - clipped_left)
+        end
+        return
+      end
+
       (clipped_top...clipped_bottom).each do |pixel_y|
         (clipped_left...clipped_right).each do |pixel_x|
           canvas.set(pixel_x, pixel_y, source.over(canvas.get(pixel_x, pixel_y)))

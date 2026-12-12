@@ -91,6 +91,10 @@ module Crune
       indicator_size
     end
 
+    def has_decorations? : Bool
+      true
+    end
+
     def decorations(frame : Rect, scale : Float64) : Array(Quad)
       size = indicator_size * scale
       inset = style.content_inset * scale
@@ -158,6 +162,10 @@ module Crune
 
     def progress_value : Float64?
       @value
+    end
+
+    def has_decorations? : Bool
+      @value > 0.0
     end
 
     def decorations(frame : Rect, scale : Float64) : Array(Quad)

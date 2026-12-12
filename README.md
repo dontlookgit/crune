@@ -1,6 +1,6 @@
 # Crune
 
-[![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.0-blue.svg)](CHANGELOG.md)
 [![Crystal](https://img.shields.io/badge/crystal-%3E%3D1.18-000000.svg)](https://crystal-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -34,12 +34,15 @@ Yoga layout, event queue, and render pass in two first-class modes:
   - [Widgets and DSL](#widgets-and-dsl)
   - [Layout and style](#layout-and-style)
   - [Controls](#controls)
+  - [Drawing and images](#drawing-and-images)
   - [Selectors](#selectors)
   - [Themes](#themes)
   - [Text input and focus](#text-input-and-focus)
-  - [Scrolling](#scrolling)
+  - [Scrolling and lists](#scrolling-and-lists)
+  - [Overlays and popups](#overlays-and-popups)
   - [Animations](#animations)
   - [Fonts](#fonts)
+  - [Desktop integration](#desktop-integration)
 - [Automation](#automation)
   - [JSON flows](#json-flows)
   - [MCP server](#mcp-server)
@@ -77,11 +80,23 @@ same `App`, so scripted and real input share one event queue.
   offsets.
 - **Flexbox layout.** Meta Yoga through a small Crystal FFI, with a pure-Crystal
   `FlexLayout` fallback.
-- **Widgets and controls.** `Box`, `Text`, `Button`, `TextInput`, `ScrollView`,
-  `Checkbox`, `Switch`, `ProgressBar`, plus dividers, spacing, and disabled
-  subtrees.
+- **Widgets and controls.** `Box`, `Text`, `Button`, `TextInput`, `TextArea`,
+  `ScrollView`, `VirtualList`, `Checkbox`, `Switch`, `ProgressBar`, `Image`,
+  `Canvas`, `Shape`, `Overlay`, `Popup`, `Menu`, and `Modal`, plus dividers,
+  spacing, and disabled subtrees.
+- **Images and custom drawing.** PNG decoding through `Pixels`, fitted image
+  nodes, `on_paint` vector callbacks, and rectangle/circle/line/polygon shapes
+  rasterized identically by the software and wgpu renderers.
 - **Text and fonts.** Runtime TTF/OTF loading through FreeType 2, per-node font
-  family and size, antialiased glyph runs, and a 5×7 bitmap fallback.
+  family and size, alignment, tracking, weight-variant selection, wrapping,
+  max-lines/ellipsis, and a 5×7 bitmap fallback.
+- **Desktop integration.** Public clipboard access, native file dialogs,
+  drag-and-drop, window icons, system dark-mode queries, close callbacks,
+  single-instance locks, standard cursors, and a best-effort tray.
+- **Lists and scrolling.** Clipped scrolling with sticky-bottom behavior, soft
+  edge fades, and a `VirtualList` that only materializes rows near the viewport.
+- **Overlays and popups.** `z_index` paint/hit ordering, full-size overlays,
+  anchored popups, context menus, and centered modals with backdrop dismissal.
 - **Two renderers.** An offscreen or windowed wgpu-native path and a
   deterministic software renderer, both drawing the same quad list.
 - **Inspection.** Serialized layout and accessibility trees with frames, clips,
@@ -98,6 +113,9 @@ same `App`, so scripted and real input share one event queue.
 - Meta Yoga's `libyogacore`
 - GLFW 3.4 development files
 - FreeType 2 development files (`libfreetype-dev` / `freetype2`)
+- Optional desktop helpers: `zenity` or `kdialog` for file dialogs, `yad` for
+  the Linux tray backend
+- Optional SVG rasterizer: `rsvg-convert`, Inkscape, or ImageMagick
 - Vulkan, or another backend supported by wgpu-native; a software Vulkan driver
   such as lavapipe is sufficient
 - `curl` and `unzip` for the wgpu-native post-install download
@@ -193,6 +211,7 @@ submit.
 | `examples/todo.cr` | Reactive todo list with keyed rows and a self-checking flow |
 | `examples/calculator.cr` | Inter-powered calculator |
 | `examples/fonts.cr` | Typography and font-rendering showcase |
+| `examples/features.cr` | Images, drawing, textarea, virtual list, popup, menu, and modal |
 
 ```sh
 # Desktop
@@ -201,6 +220,7 @@ crystal run examples/hello.cr
 crystal run examples/todo.cr
 crystal run examples/calculator.cr
 crystal run examples/fonts.cr
+crystal run examples/features.cr
 
 # Headless output
 crystal run examples/gallery.cr -- \
@@ -218,15 +238,20 @@ crystal run examples/calculator.cr -- \
 
 crystal run examples/fonts.cr -- \
   --headless --screenshot examples/showcase/fonts.png
+
+crystal run examples/features.cr -- \
+  --headless --screenshot examples/showcase/features.png \
+  --dump-tree examples/showcase/features-tree.json
 ```
 
 <p align="center">
   <img src="examples/showcase/calculator.png" width="260" alt="Crune calculator example">
   <img src="examples/showcase/fonts.png" width="420" alt="Crune typography example">
+  <img src="examples/showcase/features.png" width="560" alt="Crune 1.2 features example">
 </p>
 
 <p align="center">
-  <em>Calculator and typography examples rendered headlessly.</em>
+  <em>Calculator, typography, and feature examples rendered headlessly.</em>
 </p>
 
 All screenshots and tree dumps referenced by this README live in
@@ -238,8 +263,10 @@ delete; see its README for the commands that recreate it.
 ### Widgets and DSL
 
 The block DSL provides `column`, `row`, `box`, `text`, `button`, `text_input`,
-`scroll_view`, `checkbox`, `switch`, `progress_bar`, `divider`, and `spacer`.
-Every widget accepts an `id`, style keywords, and optional input callbacks.
+`text_area`, `scroll_view`, `virtual_list`, `checkbox`, `switch`,
+`progress_bar`, `image`, `canvas`, `shape`, `overlay`, `popup`, `menu`,
+`modal`, `divider`, and `spacer`. Every widget accepts an `id`, style keywords,
+and optional input callbacks.
 
 ```crystal
 Crune.view("Settings", 360, 240) do
@@ -275,6 +302,12 @@ values take symbols or strings (`:space_between`, `"space_between"`).
 | `padding`, `margin`, `gap`, `border_width` | logical pixels |
 | `radius` | corner radius for backgrounds, borders, and focus rings |
 | `text_wrap` | wrap text to the frame width |
+| `text_align` | `:start`/`:left`, `:center`, `:end`/`:right` |
+| `letter_spacing` | extra tracking between characters, logical pixels |
+| `font_weight` | preferred weight; selects registered `Family:700` variants |
+| `max_lines`, `ellipsis` | line clamp and `"..."` truncation |
+| `z_index` | sibling paint/hit order; higher draws above lower |
+| `cursor` | `:default`, `:pointer`, `:text`, `:crosshair`, `:resize_horizontal`, `:resize_vertical`, `:not_allowed` |
 | `background`, `foreground`, `border` | `"#RRGGBB"`, `"#RRGGBBAA"`, or `Color` |
 
 ### Controls
@@ -283,6 +316,34 @@ Checkboxes and switches toggle on click, Enter, or Space. They expose `checked`
 in tree JSON; progress bars expose `progress`. A disabled node, and every node
 under it, ignores queued input, leaves Tab order and hit testing, renders dimmed,
 and reports `"disabled": true` in its state.
+
+### Drawing and images
+
+`Pixels` is an RGBA8 buffer with PNG loading, best-effort SVG rasterization
+through `rsvg-convert`, Inkscape, or ImageMagick, scaling, sampling, and saving.
+`Image` fits it into a frame with `:fill`, `:contain`, `:cover`, or `:none` and
+honors opacity, corner radius, clipping, and disabled dimming.
+
+```crystal
+logo = Crune::Pixels.from_png("assets/logo.png")
+image logo, id: "logo", width: 48.0, height: 48.0, fit: :contain
+
+icon = Crune::Pixels.from_svg("assets/icon.svg", width: 64, height: 64)
+image icon, id: "icon", width: 32.0, height: 32.0, fit: :contain
+
+canvas id: "chart", width: 240.0, height: 120.0 do |p|
+  p.rect 0, 0, p.width, p.height, "#0F172A", radius: 8
+  p.line 8, 100, 232, 24, "#38BDF8", width: 3
+  p.circle 200, 30, 12, "#22C55E"
+end
+
+shape :polygon, id: "badge", color: "#F59E0B",
+  points: [{0.0, 0.0}, {16.0, 0.0}, {8.0, 14.0}]
+```
+
+Any node can also register `node.on_paint do |p| ... end`. Callback coordinates
+are logical and local to the node. Drawing operations are converted to physical
+pixels and share the same rounded-stroke SDF as normal quads.
 
 ### Selectors
 
@@ -347,10 +408,22 @@ app.key_press("v", ["control"])      # paste into the focused input
   handlers.
 - `app.on_key` sees every queued key event before focused-node dispatch.
 - `app.type_text` is the deterministic equivalent of GLFW character input.
-- Ctrl/Cmd+C and Ctrl/Cmd+V use the active GLFW clipboard in desktop mode and an
-  app-local clipboard in headless mode.
+- Ctrl/Cmd+C, X, V, A, Z, and Shift+Z/Y use the desktop clipboard in windowed
+  mode and an app-local clipboard in headless mode. `app.clipboard` and
+  `app.clipboard=` expose it directly.
+- `TextInput` supports Shift+arrow selection, pointer-drag selection,
+  Backspace/Delete over a selection, undo/redo, secure (`secure: true`) masking,
+  and multiline mode. `TextArea` is a multiline preset with a minimum line
+  count; Enter inserts a newline and Ctrl/Cmd+Enter submits.
+- `app.ime_preedit` and `app.ime_commit` accept composition updates from a
+  platform IME. GLFW character events already cover committed text; wiring a
+  full composition UI remains platform work.
 
-### Scrolling
+Text styles add `text_align`, `letter_spacing`, `font_weight`, `max_lines`, and
+`ellipsis`. Secure values are redacted in public tree snapshots and only copy
+when explicitly selected.
+
+### Scrolling and lists
 
 `ScrollView` clips its descendants to its frame intersected with ancestor clips.
 Content extents are measured after Yoga layout, offsets are clamped, and only
@@ -358,7 +431,8 @@ then is the child subtree translated.
 
 ```crystal
 app = Crune.app("Feed", 480, 360) do
-  scroll_view id: "feed", height: 180.0, gap: 8.0 do
+  scroll_view id: "feed", height: 180.0, gap: 8.0,
+    stick_bottom: true, edge_fade: 16.0 do
     20.times do |index|
       text "Item #{index + 1}", id: "item-#{index}"
     end
@@ -370,9 +444,49 @@ app.scroll("feed", 0.0, 24.0)  # horizontal offset
 app.tick
 ```
 
+`stick_bottom: true` keeps log-like content pinned to the newest row while the
+user is already at the bottom. `edge_fade:` paints a soft gradient at scrolled
+edges. `VirtualList` materializes only the rows near the viewport:
+
+```crystal
+virtual_list 10_000, id: "servers", row_height: 44.0, height: 320.0 do |ui, index|
+  ui.text "Server #{index}", id: "server-#{index}"
+end
+```
+
 In a live window, the mouse wheel over a scroll view becomes a `Scroll` event.
 The same clipped geometry and scissor rectangles are used by headless and
 windowed rendering.
+
+### Overlays and popups
+
+`z_index` orders siblings for both painting and hit testing. `Overlay` is a
+full-size absolute layer, `Popup` anchors to a node or opens at a context-menu
+point, `Menu` builds clickable rows, and `Modal` centers a panel over a dimmed
+backdrop.
+
+```crystal
+trigger = button "Actions", id: "actions"
+popup id: "actions-menu", anchor: trigger, width: 160.0 do
+  text "Rename", id: "rename"
+end
+
+menu [Crune::MenuItem.new("Copy"), Crune::MenuItem.new("Paste")],
+  id: "context" do |index, item|
+  puts "selected #{item.label}"
+end
+
+modal id: "confirm", width: 360.0, height: 200.0 do
+  text "Delete this item?", id: "confirm-text"
+  button "Cancel", id: "cancel" do
+    app.node("confirm").as(Crune::Modal).close
+  end
+end
+```
+
+Open a popup or menu with `open(anchor)`, `open(anchor_id)`, or `open_at(x, y)`;
+open a modal with `open`. Modals close on backdrop clicks by default and expose
+`on_close`.
 
 ### Animations
 
@@ -418,6 +532,9 @@ title = Crune::Text.new(
 ```
 
 - `font_family` is resolved through the process-global `Fonts` registry.
+- `font_weight` first looks for a registered variant named `"Family:700"`,
+  `"Family-700"`, or `"Family 700"`, then falls back to the family face.
+- `letter_spacing` adds logical-pixel tracking in both layout and rendering.
 - If `font_size` is nil, Crune derives it as `font_scale * 8` when a real font
   is active.
 - `Fonts.default = "inter"` (or registering a font under `"default"`) makes that
@@ -444,6 +561,43 @@ Glyph bitmaps and size metrics are cached per face. Text layout and rendering
 share one `TextMetrics` / `TextPainter` path, so JSON bounds and rasterized
 glyphs agree in both renderers, including HiDPI scaling. The bundled font assets
 are in `assets/fonts/`.
+
+### Desktop integration
+
+```crystal
+app.clipboard = "shared text"            # system clipboard when windowed
+puts app.clipboard
+
+app.window_icon = Crune::Pixels.from_png("assets/icon.png")
+app.cursor = :pointer                    # or set style.cursor per node
+
+app.on_drop do |paths|
+  puts "dropped: #{paths.join(", ")}"
+end
+
+app.on_close do
+  puts "closing"
+end
+
+app.theme = Crune::Desktop.system_theme  # dark/light from the OS when known
+```
+
+- `Crune::Desktop.open_file`, `save_file`, and `select_directory` use
+  `zenity`/`kdialog` on Linux, `osascript` on macOS, and PowerShell on Windows.
+  `Desktop.file_dialog_available?` reports whether a backend exists.
+- `Crune::Desktop.dark_mode?` returns `true`, `false`, or `nil` when the OS
+  preference cannot be determined. Set `CRUNE_DARK_MODE=1`/`0` to override it.
+- `Crune::Desktop.system_theme` maps that preference to `Theme.dark` or
+  `Theme.light`.
+- `Crune::SingleInstance.new("my-app")` takes an exclusive per-user lock;
+  `acquired?` reports whether this process is the primary instance.
+- `Crune::Tray` is a best-effort `yad --notification` backend on Linux. Other
+  platforms report `available? == false`; tray menu entries run external
+  commands because the tray is a separate process.
+- Node `style.cursor` values inherit from ancestors. Without an explicit value,
+  buttons get a hand and text inputs get an I-beam.
+- IME composition is accepted through `app.ime_preedit` / `app.ime_commit`;
+  wiring a native composition window is platform-specific work.
 
 ## Automation
 
@@ -583,6 +737,9 @@ crystal run examples/hello.cr -- \
 | `app.type_text(id, text)` | Enqueues text insertion for a `TextInput` |
 | `app.scroll(id, dy, dx = 0.0)` | Enqueues a scroll offset change |
 | `app.focus(id)` | Immediately moves accessibility focus |
+| `app.pointer_down/move/up(x, y)` | Feeds synthetic pointer input in logical pixels |
+| `app.clipboard` / `app.clipboard = text` | Reads/writes the system or headless clipboard |
+| `app.ime_commit(text)` | Queues an IME composition commit |
 | `app.tick(span = 16.milliseconds)` | Drains events, steps animations, relayouts |
 | `app.advance_time(span)` | Fast-forwards animations in fixed steps |
 | `app.resize_to(width, height)` | Updates the logical layout viewport |
@@ -640,7 +797,8 @@ text-input value, optional scroll metadata, and style:
 
 Scroll views additionally expose `scroll_offset_x`, `scroll_offset_y`,
 `content_width`, and `content_height`. The top-level object contains `viewport`
-and `root`.
+and `root`. Secure text inputs report a masked `value`, and optional style
+fields are omitted when they match their defaults.
 
 ## Desktop mode
 
@@ -737,31 +895,44 @@ translate descendants by the final offsets.
 
 ### Rendering
 
-`QuadBuilder` expands the tree into physical-pixel quads for backgrounds,
-borders, focus rings, glyph runs, and the caret. The wgpu renderer turns each
-contiguous clip run into a scissor rectangle; the software renderer clips each
-fill directly. Rounded rectangles and ring borders use one signed-distance
-function in both the WGSL shader and `Quad#coverage`. Headless wgpu copies into a
+`QuadBuilder` expands the tree into physical-pixel `Quad` and `ImagePaint`
+operations for backgrounds, borders, focus rings, glyph runs, the caret, custom
+drawing, and images. The wgpu renderer turns each contiguous clip run into a
+scissor rectangle; the software renderer clips each fill directly. Rounded
+rectangles and ring borders use one signed-distance function in both the WGSL
+shader and `Quad#coverage`. Textured images use a second WGSL pipeline and a
+bilinear software blit with the same source window. Headless wgpu copies into a
 256-byte-row-aligned staging buffer, strips padding, and returns a frame;
 windowed mode presents the surface texture. Targets, pipelines, and devices are
-cached between frames.
+cached between frames. The software renderer uses bulk row writes for opaque
+rectangles and a nearest fast path for aligned 1:1 images. `VirtualList` keeps
+row layout cached and only re-lays out new or resized rows.
 
 ## Current scope
 
 - Rounded corners shape backgrounds, borders, and focus rings. Child clips are
   still rectangular, so content does not follow the curve.
 - Reactive views rebuild the entire tree after each input. This is fine for
-  hundreds of nodes, but there is no partial diffing yet.
-- The 5×7 bitmap font remains the no-font fallback.
+  hundreds of nodes, but there is no partial diffing yet. `VirtualList` keeps
+  large row counts bounded by materializing only the visible window.
+- The 5×7 bitmap font remains the no-font fallback. `font_weight` selects a
+  registered weight variant; there is no synthetic bolding.
 - FreeType's `FT_Get_Kerning` reads legacy kern tables. Fonts with only GPOS
   kerning (including Inter 4.1) render with unkerned advances.
 - Windowed presentation is exercised on Linux/X11 and Wayland. Cocoa/Metal and
   Win32 native-handle paths are implemented behind compile-time platform gates
   but were not run on this host.
-- Text input is single-line; selection, IME composition, and undo are future
-  work.
-- The GPU path renders every quad each frame; there is no incremental damage
-  tracking yet.
+- Text editing supports multiline values, secure masking, keyboard and
+  pointer-drag selection, undo/redo, and IME commit events. A native IME
+  composition window is not wired yet.
+- Native file dialogs require `zenity`/`kdialog` on Linux; the tray backend uses
+  `yad` and is unavailable elsewhere. Both report availability at runtime.
+- Image textures are uploaded each frame; there is no texture atlas or image
+  cache yet. The GPU path also renders every quad each frame, with no incremental
+  damage tracking.
+- `Image` decodes PNG directly. SVG is rasterized through an installed external
+  tool (`rsvg-convert`, Inkscape, or ImageMagick); without one, draw paths with
+  `Canvas`/`Shape` or pre-rasterize to PNG.
 
 ## Development
 

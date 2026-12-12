@@ -35,6 +35,8 @@ module Crune
             TextMetrics.width(text, style) + offset,
             Math.max(TextMetrics.height(text, style), node.min_content_height),
           }
+        elsif intrinsic = node.intrinsic_size
+          intrinsic
         else
           {0.0, node.min_content_height}
         end

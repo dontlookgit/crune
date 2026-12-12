@@ -6,7 +6,7 @@ module Crune
   # Font-aware text measurement with exact BitmapFont fallback behavior.
   module TextMetrics
     def self.font_for(style : Style) : Font?
-      Fonts.resolve(style.font_family)
+      Fonts.resolve(style.font_family, style.font_weight)
     end
 
     def self.pixel_size(style : Style) : Int32
@@ -15,18 +15,59 @@ module Crune
 
     def self.width(text : String, style : Style) : Float64
       if font = font_for(style)
-        font.measure_width(text, pixel_size(style))
+        font.measure_width(text, pixel_size(style), style.letter_spacing)
       else
-        BitmapFont.width(text, style.font_scale)
+        BitmapFont.width(text, style.font_scale, style.letter_spacing)
       end
     end
 
     def self.height(text : String, style : Style) : Float64
-      if font = font_for(style)
-        font.measure_height(text, pixel_size(style))
-      else
-        BitmapFont.height(text, style.font_scale)
+      lines = BitmapFont.lines(text).size
+      if max = style.max_lines
+        lines = Math.min(lines, max)
       end
+      lines = 1 if lines < 1
+
+      if font = font_for(style)
+        lines.to_f64 * font.line_height(pixel_size(style))
+      else
+        (lines.to_f64 * BitmapFont::GLYPH_HEIGHT + (lines - 1).to_f64) * style.font_scale
+      end
+    end
+
+    # Wrap (when enabled) and clamp text for rendering inside `max_width`.
+    # `max_lines` truncates after wrapping, adding `"..."` when `ellipsis` is on.
+    def self.layout_text(text : String, style : Style, max_width : Float64) : String
+      wrapped = style.text_wrap? && max_width > 0.0 ? wrap(text, style, max_width) : text
+      truncate_lines(wrapped, style, max_width)
+    end
+
+    # Clamp to `style.max_lines`, optionally adding an ellipsis to the last
+    # visible line. Text shorter than the limit is returned unchanged.
+    def self.truncate_lines(text : String, style : Style, max_width : Float64) : String
+      max = style.max_lines
+      return text unless max
+
+      lines = BitmapFont.lines(text)
+      return text if lines.size <= max
+
+      visible = lines.first(max)
+      if style.ellipsis? && !visible.empty?
+        suffix = "..."
+        limit = max_width > 0.0 ? max_width + WRAP_TOLERANCE : width(visible.last, style) + 1.0
+        last = visible.last
+        if width(last + suffix, style) <= limit
+          visible[visible.size - 1] = last + suffix
+        else
+          trimmed = ""
+          last.each_char do |char|
+            break if width(trimmed + char + suffix, style) > limit
+            trimmed += char
+          end
+          visible[visible.size - 1] = trimmed + suffix
+        end
+      end
+      visible.join('\n')
     end
 
     # Slack for Yoga's pixel-grid rounding, so text measured into a frame of
