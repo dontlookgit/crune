@@ -3,11 +3,13 @@ require "../layout"
 require "../layout/yoga_layout"
 
 module Crune
-  # A scrollable list that only materializes the rows near the viewport.
+  # A scrollable list that only materializes rows near the viewport.
   #
   # The builder must produce a node with an id that is stable for the item index
-  # (for example `"row-#{index}"`). Rows are laid out at `row_height` and
-  # recycled while they stay near the viewport.
+  # (for example `"row-#{index}"`). Pass a fixed `row_height`, or a
+  # `Proc(Int32, Float64)` for variable-height rows. Variable heights are
+  # resolved once on layout/refresh, so very large lists should use a fixed
+  # height or a cheap provider.
   #
   # ```
   # list = Crune::VirtualList.new(
@@ -16,12 +18,20 @@ module Crune
   #   row_height: 44.0,
   #   builder: ->(index : Int32) { Crune::Text.new("row-#{index}", servers[index]) },
   # )
+  #
+  # chat = Crune::VirtualList.new(
+  #   "messages",
+  #   messages.size,
+  #   row_height: ->(index : Int32) { messages[index].height },
+  #   builder: ->(index : Int32) { message_row(messages[index]) },
+  # )
   # ```
   class VirtualList < Node
     FADE_BANDS = 8
 
     getter item_count : Int32
-    getter row_height : Float64
+    getter fixed_row_height : Float64?
+    getter row_height_provider : Proc(Int32, Float64)?
     getter overscan : Int32
     getter row_builder : Proc(Int32, Node)
     getter layout_engine : LayoutEngine
@@ -30,13 +40,16 @@ module Crune
     getter edge_fade_color : Color
 
     @cache : Hash(Int32, Node)
+    @heights : Array(Float64)
+    @offsets : Array(Float64)
+    @heights_dirty : Bool
     @last_max_scroll_y : Float64
 
     def initialize(
       id : String,
       @item_count : Int32,
       *,
-      row_height : Float64,
+      row_height : Float64 | Proc(Int32, Float64),
       builder : Proc(Int32, T),
       label : String = "",
       overscan : Int32 = 2,
@@ -49,7 +62,17 @@ module Crune
       style = Style.new(**style_options)
       super(id, "virtual_list", label, style)
       @item_count = Math.max(0, item_count)
-      @row_height = Math.max(1.0, row_height)
+      case row_height
+      when Float64
+        raise ArgumentError.new("row_height must be positive") if row_height <= 0.0
+        @fixed_row_height = row_height
+        @row_height_provider = nil
+      when Proc(Int32, Float64)
+        @fixed_row_height = nil
+        @row_height_provider = row_height
+      else
+        raise ArgumentError.new("row_height must be a positive Float64 or Proc(Int32, Float64)")
+      end
       @overscan = Math.max(0, overscan)
       @row_builder = ->(index : Int32) { builder.call(index).as(Node) }
       @layout_engine = layout_engine
@@ -57,13 +80,32 @@ module Crune
       @edge_fade = Math.max(0.0, edge_fade)
       @edge_fade_color = Color.parse(edge_fade_color) || style.background || Color.from_hex("#0B0F17")
       @cache = Hash(Int32, Node).new
+      @heights = [] of Float64
+      @offsets = [] of Float64
+      @heights_dirty = true
       @scroll_offset_x = 0.0
       @scroll_offset_y = 0.0
       @last_max_scroll_y = 0.0
     end
 
+    # Fixed height, or the first resolved height for variable lists.
+    def row_height : Float64
+      @fixed_row_height || (@heights.first? || 0.0)
+    end
+
+    def row_height_at(index : Int32) : Float64
+      return 0.0 if @item_count == 0
+      return @fixed_row_height.not_nil! if fixed = @fixed_row_height
+      ensure_heights
+      @heights[index.clamp(0, @item_count - 1)]
+    end
+
     def item_count=(value : Int32) : Int32
-      @item_count = Math.max(0, value)
+      count = Math.max(0, value)
+      if count != @item_count
+        @item_count = count
+        @heights_dirty = true
+      end
       @item_count
     end
 
@@ -89,13 +131,14 @@ module Crune
     end
 
     def scroll_to_index(index : Int32) : Nil
-      @scroll_offset_y = index.clamp(0, @item_count) * @row_height
+      @scroll_offset_y = offset_at(index.clamp(0, @item_count))
     end
 
-    # Drop cached rows so the next layout rebuilds them from current data. Call
-    # this after mutating item data in place.
+    # Drop cached rows and recomputed heights. Call this after mutating item
+    # data (including row-height data) in place.
     def refresh : Nil
       prune_all
+      @heights_dirty = true
     end
 
     def adopt_retained_state(previous : Node) : Nil
@@ -103,6 +146,7 @@ module Crune
       return unless previous.is_a?(VirtualList)
       @scroll_offset_y = previous.scroll_offset_y
       @last_max_scroll_y = previous.last_max_scroll_y
+      @heights_dirty = true
     end
 
     protected def last_max_scroll_y : Float64
@@ -110,10 +154,17 @@ module Crune
     end
 
     def post_layout : Nil
+      ensure_heights if @row_height_provider
       inset = style.content_inset
       viewport_height = Math.max(0.0, frame.height - inset * 2.0)
       row_width = Math.max(0.0, frame.width - inset * 2.0)
-      content_height = @item_count * @row_height + inset * 2.0
+      rows_height =
+        if fixed = @fixed_row_height
+          @item_count * fixed
+        else
+          @offsets[@item_count]? || 0.0
+        end
+      content_height = rows_height + inset * 2.0
       @content_width = frame.width
       @content_height = content_height
       @scroll_offset_x = 0.0
@@ -129,9 +180,10 @@ module Crune
 
       return prune_all if @item_count == 0 || viewport_height <= 0.0
 
-      first = Math.max(0, (offset / @row_height).floor.to_i - @overscan)
-      last = Math.min(@item_count - 1, ((offset + viewport_height) / @row_height).ceil.to_i + @overscan)
-      return prune_all if last < first
+      first_visible = row_at_y(offset)
+      last_visible = row_at_y(offset + viewport_height)
+      first = Math.max(0, first_visible - @overscan)
+      last = Math.min(@item_count - 1, last_visible + @overscan)
 
       # Evict rows that are far outside the viewport.
       low_water = first - @overscan * 2
@@ -160,19 +212,19 @@ module Crune
         was_child = row.parent.try(&.same?(self)) || false
         add(row) unless was_child
 
-        # Rows added by the DSL builder are attached before this hook runs, so
-        # track whether this node was just created instead of relying only on
-        # the parent check.
+        height = height_at(index)
         row.style.width = row_width
-        row.style.height = @row_height
+        row.style.height = height
         size_changed = (row.frame.width - row_width).abs > 0.01 ||
-                       (row.frame.height - @row_height).abs > 0.01
+                       (row.frame.height - height).abs > 0.01
         if newly_built || !was_child || size_changed
-          @layout_engine.layout(row, Size.new(row_width, @row_height))
+          @layout_engine.layout(row, Size.new(row_width, height))
         end
 
-        dx = frame.x + inset + 0.0 - row.frame.x
-        dy = frame.y + inset + index * @row_height - offset - row.frame.y
+        desired_x = frame.x + inset
+        desired_y = frame.y + inset + offset_at(index) - offset
+        dx = desired_x - row.frame.x
+        dy = desired_y - row.frame.y
         row.translate(dx, dy) unless dx == 0.0 && dy == 0.0
       end
     end
@@ -220,6 +272,64 @@ module Crune
       end
 
       quads
+    end
+
+    private def ensure_heights : Nil
+      return unless @heights_dirty
+      provider = @row_height_provider
+      return unless provider
+
+      heights = Array(Float64).new(@item_count)
+      offsets = Array(Float64).new(@item_count + 1)
+      offsets << 0.0
+      total = 0.0
+      @item_count.times do |index|
+        height = Math.max(1.0, provider.call(index))
+        heights << height
+        total += height
+        offsets << total
+      end
+      @heights = heights
+      @offsets = offsets
+      @heights_dirty = false
+    end
+
+    private def height_at(index : Int32) : Float64
+      if fixed = @fixed_row_height
+        fixed
+      else
+        ensure_heights
+        @heights[index]
+      end
+    end
+
+    private def offset_at(index : Int32) : Float64
+      index = index.clamp(0, @item_count)
+      if fixed = @fixed_row_height
+        index * fixed
+      else
+        ensure_heights
+        @offsets[index]? || 0.0
+      end
+    end
+
+    private def row_at_y(y : Float64) : Int32
+      if fixed = @fixed_row_height
+        (y / fixed).floor.to_i.clamp(0, @item_count - 1)
+      else
+        ensure_heights
+        low = 0
+        high = @item_count - 1
+        while low < high
+          mid = (low + high + 1) // 2
+          if (@offsets[mid]? || 0.0) <= y
+            low = mid
+          else
+            high = mid - 1
+          end
+        end
+        low
+      end
     end
 
     private def prune_all : Nil

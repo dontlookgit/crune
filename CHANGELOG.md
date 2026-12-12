@@ -1,5 +1,55 @@
 # Changelog
 
+## [1.3.0] - 2026-12-12
+
+Close the remaining integration and editing gaps: bundled SVG, image tinting,
+rich clipboard/file dialogs, variable-height lists, focus/blur callbacks, window
+show/hide, and an in-process tray API.
+
+### Added
+
+- Bundled pure-Crystal SVG rasterization through the `nanosvg` shard, with the
+  external `rsvg-convert`/Inkscape/ImageMagick path kept as a fallback for
+  unsupported documents.
+- `Image#tint` and `tint_mode` (`:multiply` or `:replace`), propagated through
+  `ImagePaint`, `Painter#image`, both renderers, and the GPU texture cache.
+- `Node#on_focus` / `on_blur` callbacks for every node, including
+  `TextInput`; focus loss from hiding, disabling, closing a modal, or shutting
+  down now fires blur.
+- `ClipboardContent` plus `App#clipboard_content`, `#copy_image`,
+  `#copy_files`, `#clipboard_image`, and `#clipboard_files`. Linux writes/reads
+  `image/png` and `text/uri-list` through wl-clipboard or xclip; headless mode
+  keeps all three forms in process.
+- `Desktop.open_files` for multi-file selection on Linux, macOS, and Windows.
+- Variable-height `VirtualList` rows via `row_height: Proc(Int32, Float64)`,
+  with cached prefix offsets, binary-search viewport lookup, and `refresh`.
+- `App#hide`, `#show`, `#toggle_visibility`, `#visible?`, `#hidden?`,
+  `keep_running_on_close`, and `on_show`/`on_hide`/`on_reopen`. Closing the
+  window can now hide to the tray instead of exiting.
+- Tray in-process callbacks (`TrayItem#action`), mutable `icon`/`tooltip`/
+  `items`, live updates through `yad --notification --listen`, and
+  `show`/`hide`/`reopen`/`close`.
+- Specs for bundled SVG, tinting, focus/blur, clipboard content, visibility,
+  variable-height lists, and tray state.
+
+### Changed
+
+- Tray menu actions can still run external `command` strings; in-process
+  `action` callbacks take precedence.
+- `VirtualList#row_height` now reports the fixed height or the first resolved
+  variable height; use `row_height_at` for arbitrary indexes.
+- Version is now `1.3.0`.
+
+### Compatibility
+
+- Existing text clipboard, fixed-height virtual lists, and command-based tray
+  items remain source compatible.
+- Crystal 1.18 gets a version-gated `Float32#abs` compatibility shim so the
+  pure-Crystal SVG rasterizer keeps Float32 geometry.
+- Native image/file clipboard formats and tray callbacks are Linux-first.
+  Windows/macOS tray support and native image clipboard on those platforms
+  remain follow-ups.
+
 ## [1.2.0] - 2026-12-12
 
 Images, custom drawing, richer text and list behavior, overlays, and desktop

@@ -1,6 +1,6 @@
 # Crune
 
-[![Version](https://img.shields.io/badge/version-1.2.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.3.0-blue.svg)](CHANGELOG.md)
 [![Crystal](https://img.shields.io/badge/crystal-%3E%3D1.18-000000.svg)](https://crystal-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -84,17 +84,20 @@ same `App`, so scripted and real input share one event queue.
   `ScrollView`, `VirtualList`, `Checkbox`, `Switch`, `ProgressBar`, `Image`,
   `Canvas`, `Shape`, `Overlay`, `Popup`, `Menu`, and `Modal`, plus dividers,
   spacing, and disabled subtrees.
-- **Images and custom drawing.** PNG decoding through `Pixels`, fitted image
-  nodes, `on_paint` vector callbacks, and rectangle/circle/line/polygon shapes
-  rasterized identically by the software and wgpu renderers.
+- **Images and custom drawing.** PNG decoding through `Pixels`, bundled
+  pure-Crystal SVG rasterization, fitted and tinted image nodes, `on_paint`
+  vector callbacks, and rectangle/circle/line/polygon shapes rasterized
+  identically by the software and wgpu renderers.
 - **Text and fonts.** Runtime TTF/OTF loading through FreeType 2, per-node font
   family and size, alignment, tracking, weight-variant selection, wrapping,
-  max-lines/ellipsis, and a 5×7 bitmap fallback.
-- **Desktop integration.** Public clipboard access, native file dialogs,
-  drag-and-drop, window icons, system dark-mode queries, close callbacks,
-  single-instance locks, standard cursors, and a best-effort tray.
+  max-lines/ellipsis, focus/blur events, and a 5×7 bitmap fallback.
+- **Desktop integration.** Text/image/file clipboard content, multi-file
+  dialogs, drag-and-drop, window icons, system dark-mode queries, close and
+  show/hide/reopen callbacks, keep-running-to-tray, single-instance locks,
+  standard cursors, and an in-process tray API.
 - **Lists and scrolling.** Clipped scrolling with sticky-bottom behavior, soft
-  edge fades, and a `VirtualList` that only materializes rows near the viewport.
+  edge fades, and a `VirtualList` that only materializes rows near the viewport,
+  with fixed or variable row heights.
 - **Overlays and popups.** `z_index` paint/hit ordering, full-size overlays,
   anchored popups, context menus, and centered modals with backdrop dismissal.
 - **Two renderers.** An offscreen or windowed wgpu-native path and a
@@ -114,8 +117,10 @@ same `App`, so scripted and real input share one event queue.
 - GLFW 3.4 development files
 - FreeType 2 development files (`libfreetype-dev` / `freetype2`)
 - Optional desktop helpers: `zenity` or `kdialog` for file dialogs, `yad` for
-  the Linux tray backend
-- Optional SVG rasterizer: `rsvg-convert`, Inkscape, or ImageMagick
+  the Linux tray backend, `wl-clipboard` or `xclip` for image/file clipboard
+  formats
+- SVG is rasterized by the bundled pure-Crystal `nanosvg` shard; external
+  `rsvg-convert`, Inkscape, or ImageMagick remain optional fallbacks
 - Vulkan, or another backend supported by wgpu-native; a software Vulkan driver
   such as lavapipe is sufficient
 - `curl` and `unzip` for the wgpu-native post-install download
@@ -247,7 +252,7 @@ crystal run examples/features.cr -- \
 <p align="center">
   <img src="examples/showcase/calculator.png" width="260" alt="Crune calculator example">
   <img src="examples/showcase/fonts.png" width="420" alt="Crune typography example">
-  <img src="examples/showcase/features.png" width="560" alt="Crune 1.2 features example">
+  <img src="examples/showcase/features.png" width="560" alt="Crune 1.3 features example">
 </p>
 
 <p align="center">
@@ -319,17 +324,19 @@ and reports `"disabled": true` in its state.
 
 ### Drawing and images
 
-`Pixels` is an RGBA8 buffer with PNG loading, best-effort SVG rasterization
-through `rsvg-convert`, Inkscape, or ImageMagick, scaling, sampling, and saving.
-`Image` fits it into a frame with `:fill`, `:contain`, `:cover`, or `:none` and
-honors opacity, corner radius, clipping, and disabled dimming.
+`Pixels` is an RGBA8 buffer with PNG loading, bundled pure-Crystal SVG
+rasterization via `nanosvg` (external tools remain a fallback), scaling,
+sampling, and saving. `Image` fits it into a frame with `:fill`, `:contain`,
+`:cover`, or `:none` and honors opacity, corner radius, clipping, tinting, and
+disabled dimming.
 
 ```crystal
 logo = Crune::Pixels.from_png("assets/logo.png")
 image logo, id: "logo", width: 48.0, height: 48.0, fit: :contain
 
 icon = Crune::Pixels.from_svg("assets/icon.svg", width: 64, height: 64)
-image icon, id: "icon", width: 32.0, height: 32.0, fit: :contain
+image icon, id: "icon", width: 32.0, height: 32.0, fit: :contain,
+  tint: "#38BDF8", tint_mode: :replace
 
 canvas id: "chart", width: 240.0, height: 120.0 do |p|
   p.rect 0, 0, p.width, p.height, "#0F172A", radius: 8
@@ -410,11 +417,14 @@ app.key_press("v", ["control"])      # paste into the focused input
 - `app.type_text` is the deterministic equivalent of GLFW character input.
 - Ctrl/Cmd+C, X, V, A, Z, and Shift+Z/Y use the desktop clipboard in windowed
   mode and an app-local clipboard in headless mode. `app.clipboard` and
-  `app.clipboard=` expose it directly.
+  `app.clipboard=` handle text; `app.clipboard_content`, `app.copy_image`, and
+  `app.copy_files` cover image and file-list payloads.
 - `TextInput` supports Shift+arrow selection, pointer-drag selection,
   Backspace/Delete over a selection, undo/redo, secure (`secure: true`) masking,
   and multiline mode. `TextArea` is a multiline preset with a minimum line
   count; Enter inserts a newline and Ctrl/Cmd+Enter submits.
+- Every node has `on_focus`/`on_blur` callbacks. Focus loss from hiding,
+  disabling, closing a modal, or shutting down also fires blur.
 - `app.ime_preedit` and `app.ime_commit` accept composition updates from a
   platform IME. GLFW character events already cover committed text; wiring a
   full composition UI remains platform work.
@@ -452,7 +462,15 @@ edges. `VirtualList` materializes only the rows near the viewport:
 virtual_list 10_000, id: "servers", row_height: 44.0, height: 320.0 do |ui, index|
   ui.text "Server #{index}", id: "server-#{index}"
 end
+
+virtual_list messages.size, id: "chat", height: 320.0,
+  row_height: ->(index : Int32) { messages[index].height } do |ui, index|
+  ui.text messages[index].body, id: "message-#{index}"
+end
 ```
+
+Variable row heights are resolved once per layout/`refresh`; use a fixed height
+or a cheap provider for very large lists.
 
 In a live window, the mouse wheel over a scroll view becomes a `Scroll` event.
 The same clipped geometry and scissor rectangles are used by headless and
@@ -565,8 +583,10 @@ are in `assets/fonts/`.
 ### Desktop integration
 
 ```crystal
-app.clipboard = "shared text"            # system clipboard when windowed
-puts app.clipboard
+app.clipboard = "shared text"            # text clipboard
+app.copy_image(pixels)                   # image/png where supported
+app.copy_files(["/tmp/a.txt", "/tmp/b.txt"])
+puts app.clipboard_content.summary
 
 app.window_icon = Crune::Pixels.from_png("assets/icon.png")
 app.cursor = :pointer                    # or set style.cursor per node
@@ -575,25 +595,38 @@ app.on_drop do |paths|
   puts "dropped: #{paths.join(", ")}"
 end
 
-app.on_close do
-  puts "closing"
-end
+app.keep_running_on_close = true
+app.on_hide { puts "hidden to tray" }
+app.on_reopen { puts "restored" }
+app.on_close { puts "exiting" }
+
+tray = Crune::Tray.new(icon: "my-app", tooltip: "My App")
+tray.items = [
+  Crune::TrayItem.new("Quit", action: -> { app.close; nil }),
+]
+tray.show
 
 app.theme = Crune::Desktop.system_theme  # dark/light from the OS when known
 ```
 
-- `Crune::Desktop.open_file`, `save_file`, and `select_directory` use
-  `zenity`/`kdialog` on Linux, `osascript` on macOS, and PowerShell on Windows.
-  `Desktop.file_dialog_available?` reports whether a backend exists.
+- `Crune::Desktop.open_file`, `open_files`, `save_file`, and `select_directory`
+  use `zenity`/`kdialog` on Linux, `osascript` on macOS, and PowerShell on
+  Windows. `Desktop.file_dialog_available?` reports whether a backend exists.
+- `ClipboardContent` carries text, an image, or a file list. Linux image/file
+  formats use wl-clipboard or xclip; headless mode keeps all forms in process.
+- `App#hide`, `#show`, and `#toggle_visibility` hide or restore the window.
+  With `keep_running_on_close`, the title-bar close button hides instead of
+  exiting, and `on_reopen` fires when restored.
+- `Crune::Tray` uses `yad --notification --listen` on Linux for live
+  tooltip/icon/menu updates and hide/show. Menu items can run in-process
+  `action` callbacks or external `command` strings. Other platforms report
+  `available? == false`.
 - `Crune::Desktop.dark_mode?` returns `true`, `false`, or `nil` when the OS
   preference cannot be determined. Set `CRUNE_DARK_MODE=1`/`0` to override it.
 - `Crune::Desktop.system_theme` maps that preference to `Theme.dark` or
   `Theme.light`.
 - `Crune::SingleInstance.new("my-app")` takes an exclusive per-user lock;
   `acquired?` reports whether this process is the primary instance.
-- `Crune::Tray` is a best-effort `yad --notification` backend on Linux. Other
-  platforms report `available? == false`; tray menu entries run external
-  commands because the tray is a separate process.
 - Node `style.cursor` values inherit from ancestors. Without an explicit value,
   buttons get a hand and text inputs get an I-beam.
 - IME composition is accepted through `app.ime_preedit` / `app.ime_commit`;
@@ -917,7 +950,8 @@ resized rows.
   still rectangular, so content does not follow the curve.
 - Reactive views rebuild the entire tree after each input. This is fine for
   hundreds of nodes, but there is no partial diffing yet. `VirtualList` keeps
-  large row counts bounded by materializing only the visible window.
+  large row counts bounded by materializing only the visible window; variable
+  heights resolve all row sizes on layout/`refresh`.
 - The 5×7 bitmap font remains the no-font fallback. `font_weight` selects a
   registered weight variant; there is no synthetic bolding.
 - FreeType's `FT_Get_Kerning` reads legacy kern tables. Fonts with only GPOS
@@ -928,14 +962,15 @@ resized rows.
 - Text editing supports multiline values, secure masking, keyboard and
   pointer-drag selection, undo/redo, and IME commit events. A native IME
   composition window is not wired yet.
-- Native file dialogs require `zenity`/`kdialog` on Linux; the tray backend uses
-  `yad` and is unavailable elsewhere. Both report availability at runtime.
-- Image textures are uploaded each frame; there is no texture atlas or image
-  cache yet. The GPU path also renders every quad each frame, with no incremental
-  damage tracking.
-- `Image` decodes PNG directly. SVG is rasterized through an installed external
-  tool (`rsvg-convert`, Inkscape, or ImageMagick); without one, draw paths with
-  `Canvas`/`Shape` or pre-rasterize to PNG.
+- Native file dialogs require `zenity`/`kdialog` on Linux. Image/file clipboard
+  formats use wl-clipboard/xclip on Linux; other platforms currently expose the
+  in-process clipboard. Tray support is Linux `yad`; Windows/macOS tray
+  backends are still follow-ups.
+- GPU image textures are cached in a bounded LRU and all draws share one
+  render pass, but there is no texture atlas or incremental damage tracking yet.
+- SVG uses the bundled pure-Crystal `nanosvg` parser; clip paths, masks,
+  filters, patterns, and markers are unsupported. External rasterizers remain
+  an optional fallback.
 
 ## Development
 
@@ -960,4 +995,6 @@ See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Third-party dependency licenses, including the
+zlib-licensed SVG rasterizer, are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

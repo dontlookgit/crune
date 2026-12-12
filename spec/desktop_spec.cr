@@ -83,6 +83,52 @@ describe "cursor API" do
   end
 end
 
+describe "window visibility" do
+  it "toggles hidden state and fires show/hide/reopen callbacks" do
+    app = Crune::App.new(Crune::Box.new(id: "root"), width: 10, height: 10, renderer: Crune::SoftwareRenderer.new)
+    events = [] of String
+    app.on_hide { events << "hide" }
+    app.on_show { events << "show" }
+    app.on_reopen { events << "reopen" }
+
+    app.visible?.should be_true
+    app.hide
+    app.hidden?.should be_true
+    events.should eq(["hide"])
+
+    app.hide
+    events.should eq(["hide"])
+
+    app.show
+    app.hidden?.should be_false
+    events.should eq(["hide", "show", "reopen"])
+
+    app.show
+    events.should eq(["hide", "show", "reopen"])
+  end
+end
+
+describe "clipboard content" do
+  it "stores text, image, and file lists headlessly" do
+    app = Crune::App.new(Crune::Box.new(id: "root"), width: 10, height: 10, renderer: Crune::SoftwareRenderer.new)
+    pixels = Crune::Pixels.solid(2, 2, Crune::Color.new(1, 2, 3, 255))
+
+    app.copy_image(pixels)
+    app.clipboard.should eq("")
+    app.clipboard_image.should eq(pixels)
+    app.clipboard_content.image?.should be_true
+
+    app.copy_files(["/tmp/a.txt", "/tmp/b.txt"])
+    app.clipboard_files.should eq(["/tmp/a.txt", "/tmp/b.txt"])
+    app.clipboard_image.should be_nil
+
+    app.clipboard = "hello"
+    app.clipboard.should eq("hello")
+    app.clipboard_files.should be_nil
+    app.clipboard_content.text.should eq("hello")
+  end
+end
+
 describe "drop events" do
   it "dispatches dropped paths to app handlers" do
     app = Crune::App.new(Crune::Box.new(id: "root"), width: 100, height: 100, renderer: Crune::SoftwareRenderer.new)
@@ -97,7 +143,26 @@ describe "drop events" do
 end
 
 describe Crune::Tray do
-  it "reports availability without requiring a desktop session" do
-    Crune::Tray.available?.should be_a(Bool)
+  it "supports mutable tooltip/menu state and in-process actions" do
+    actions = [] of String
+    tray = Crune::Tray.new(tooltip: "Before")
+    tray.tooltip = "After"
+    tray.tooltip.should eq("After")
+
+    tray.items = [
+      Crune::TrayItem.new("Copy", action: -> { actions << "copy"; nil }),
+      Crune::TrayItem.new("Run", "echo run"),
+    ]
+    tray.items.size.should eq(2)
+    tray.items[0].action.should_not be_nil
+    tray.items[1].command.should eq("echo run")
+    tray.visible?.should be_false
+    tray.hide
+
+    unless Crune::Tray.available?
+      tray.show.should be_false
+      tray.reopen.should be_false
+    end
+    tray.close
   end
 end

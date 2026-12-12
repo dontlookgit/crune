@@ -6,7 +6,7 @@ Guidance for coding agents working in the Crune repository.
 
 Crune is a Crystal GUI library with one widget tree shared by a GLFW/WebGPU
 desktop loop and a deterministic headless renderer. The release target is the
-v1.2 API documented in `README.md`.
+v1.3 API documented in `README.md`.
 
 Keep these boundaries intact:
 
@@ -54,7 +54,15 @@ may take a few hundred milliseconds; they must remain in the default suite.
   measures untranslated children, clamps offsets, then translates its subtree.
 - Positive vertical scroll reveals lower content. Mouse-wheel deltas are negated.
 - Focus is represented both by `App#focused_node_id` and `Node#state.focused`;
-  keep them in sync through `App#focus`/`clear_focus`.
+  keep them in sync through `App#focus`/`clear_focus`. Every focus transition
+  fires `Node#perform_focus`/`perform_blur` exactly once; dropping focus because
+  a node becomes hidden or disabled must also fire blur.
+- `App#hide`/`show` toggle `@hidden`. Hidden windows keep ticking but skip GPU
+  presentation. `keep_running_on_close` turns the OS close callback into a hide
+  and clears GLFW's should-close flag.
+- `ClipboardContent` carries text, image, and file-list forms. Linux image/files
+  use wl-clipboard or xclip; headless storage is in-process. Text paste still
+  uses GLFW/headless text.
 - Queued input is applied on `tick` or `advance_time`, never at enqueue time.
   Synthetic pointer input (`App#pointer_down/move/up`) follows the same rule;
   text selection drags enqueue `SelectText`.
@@ -91,10 +99,15 @@ may take a few hundred milliseconds; they must remain in the default suite.
   opacity/radius; the GPU path uses a textured pipeline and the software path a
   bilinear or nearest blit.
 - `WgpuRenderer` records all quads and images into one render pass per frame and
-  caches image textures in a bounded LRU keyed by pixel-buffer identity and
-  linearization. Release the cache in `close`; never release cached textures in
-  the per-frame ensure path. Software fast paths (bulk rounded interiors, edge
-  bands) must preserve pixel parity with the full SDF at fractional scales.
+  caches image textures in a bounded LRU keyed by pixel-buffer identity,
+  linearization, tint, and tint mode. Release the cache in `close`; never
+  release cached textures in the per-frame ensure path. Software fast paths
+  (bulk rounded interiors, edge bands) must preserve pixel parity with the full
+  SDF at fractional scales.
+- SVG paths are rasterized by the bundled `nanosvg` shard. Keep the external
+  rsvg-convert/Inkscape/ImageMagick path as a fallback only.
+- `VirtualList` supports fixed and provider-based variable row heights; height
+  arrays are rebuilt on layout/refresh, so keep providers cheap.
 - Widget-specific visuals (checkbox marks, switch tracks, progress fills) come
   from `Node#decorations`. Content offsets such as indicators go through
   `label_offset_x`, and layout, `TextPainter`, and bitmap labels all honor it.

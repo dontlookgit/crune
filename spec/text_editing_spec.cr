@@ -170,6 +170,26 @@ describe "text editing extensions" do
     area.frame.height.should be >= Crune::TextMetrics.line_height(area.style) * 4.0
   end
 
+  it "fires focus and blur callbacks once per transition" do
+    app, input = editing_app
+    other = Crune::Button.new("other", "Other")
+    input.parent.not_nil!.add(other)
+    app.layout!
+
+    events = [] of String
+    input.on_focus { events << "focus" }
+    input.on_blur { events << "blur" }
+
+    app.focus("field")
+    events.should eq(["focus"])
+
+    app.focus("field")
+    events.should eq(["focus"])
+
+    app.focus("other")
+    events.should eq(["focus", "blur"])
+  end
+
   it "selects text by dragging the pointer" do
     root = Crune::Box.new(id: "root", direction: :column, padding: 0.0, background: "#000000")
     input = Crune::TextInput.new(

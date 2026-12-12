@@ -17,20 +17,25 @@ describe Crune::Pixels do
     decoded.pixel(1, 0).should eq(Crune::Color.new(200, 100, 50, 128))
   end
 
-  it "rasterizes SVG through an available external tool" do
-    Crune::Pixels.svg_available?.should be_a(Bool)
-    if Crune::Pixels.svg_available?
-      path = File.join(SpecSupport.output_dir, "icon.svg")
-      File.write(path, <<-SVG)
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
-          <rect width="16" height="16" fill="#FF0000"/>
-        </svg>
-        SVG
+  it "rasterizes SVG through the bundled pure-Crystal backend" do
+    Crune::Pixels.svg_available?.should be_true
 
+    path = File.join(SpecSupport.output_dir, "icon.svg")
+    File.write(path, <<-SVG)
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <path d="M2 2 L14 2 L8 14 Z" fill="#FF0000"/>
+      </svg>
+      SVG
+
+    previous = ENV["PATH"]?
+    ENV.delete("PATH")
+    begin
       pixels = Crune::Pixels.from_svg(path, width: 8, height: 8)
       pixels.width.should eq(8)
       pixels.height.should eq(8)
       pixels.pixel(4, 4).r.should be > 200
+    ensure
+      ENV["PATH"] = previous if previous
     end
   end
 
@@ -98,6 +103,37 @@ describe Crune::Image do
 
     image.frame.width.should eq(8.0)
     image.frame.height.should eq(6.0)
+  end
+
+  it "tints images with multiply and replace modes" do
+    root = Crune::Box.new(id: "root", direction: :column, padding: 0.0, background: "#000000")
+    root << Crune::Image.new(
+      "replace",
+      Crune::Pixels.solid(2, 2, Crune::Color.new(200, 100, 50, 255)),
+      width: 20.0,
+      height: 20.0,
+      fit: :fill,
+      tint: "#00FF00",
+      tint_mode: :replace,
+    )
+    root << Crune::Image.new(
+      "multiply",
+      Crune::Pixels.solid(2, 2, Crune::Color.new(255, 255, 255, 255)),
+      position: :absolute,
+      top: 0.0,
+      left: 0.0,
+      width: 10.0,
+      height: 10.0,
+      fit: :fill,
+      tint: "#FF0000",
+      tint_mode: :multiply,
+    )
+
+    app = Crune::App.new(root, width: 40, height: 40, renderer: Crune::SoftwareRenderer.new)
+    frame = app.render
+
+    frame.pixel(5, 5).should eq(Crune::Color.new(255, 0, 0))
+    frame.pixel(15, 15).should eq(Crune::Color.new(0, 255, 0))
   end
 
   it "dims images when disabled" do

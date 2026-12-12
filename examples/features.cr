@@ -1,6 +1,6 @@
 require "../src/crune"
 
-# Crune 1.2 feature showcase: images, custom drawing, typography, textareas,
+# Crune 1.3 feature showcase: images, custom drawing, typography, textareas,
 # virtualized rows, popups, menus, modals, and desktop helpers.
 #
 # Windowed:
@@ -35,7 +35,7 @@ Crune::CLI.run("Crune Features", 820, 640) do |options|
     theme: options.theme,
     renderer: options.renderer,
   ) do
-    text "Crune 1.2", id: "title", font_size: 34
+    text "Crune 1.3", id: "title", font_size: 34
     text "Images, custom drawing, editable text, and overlays",
       id: "subtitle", font_size: 14, color: theme.text_muted
 

@@ -1,4 +1,6 @@
 require "stumpy_png"
+require "./float32_compat"
+require "nanosvg"
 require "./node"
 
 module Crune
@@ -94,17 +96,24 @@ module Crune
       from_png(io)
     end
 
-    # True when an external SVG rasterizer (`rsvg-convert`, Inkscape, or
-    # ImageMagick) is available on PATH.
+    # SVG uses the bundled pure-Crystal `nanosvg` rasterizer. External
+    # rsvg-convert/Inkscape/ImageMagick remain a fallback for documents the
+    # bundled parser cannot handle.
     def self.svg_available? : Bool
-      %w[rsvg-convert inkscape magick convert].any? { |name| executable?(name) }
+      true
     end
 
-    # Rasterize an SVG through an installed external tool, then decode the PNG.
-    # `width`/`height` request the raster size; omitted axes keep the SVG's
-    # natural aspect. Raises when no rasterizer is available or all fail.
+    # Rasterize an SVG, preferring the bundled rasterizer and falling back to
+    # an installed external tool. `width`/`height` request the raster size;
+    # omitted axes keep the SVG's natural aspect.
     def self.from_svg(path : String, *, width : Int32? = nil, height : Int32? = nil) : self
       raise ArgumentError.new("SVG file does not exist: #{path}") unless File.file?(path)
+
+      begin
+        return rasterize_svg_bundled(path, width, height)
+      rescue
+        # Fall through to external tools for unsupported SVG features.
+      end
 
       rsvg_args = ["-f", "png"]
       rsvg_args << "-w" << width.to_s if width
@@ -129,8 +138,44 @@ module Crune
       end
 
       raise RuntimeError.new(
-        "could not rasterize #{path.inspect}; install rsvg-convert, Inkscape, or ImageMagick"
+        "could not rasterize #{path.inspect}; the bundled parser failed and no external SVG tool is available"
       )
+    end
+
+    private def self.rasterize_svg_bundled(path : String, width : Int32?, height : Int32?) : Pixels
+      image = NanoSVG.parse_from_file(path)
+      intrinsic_width = image.width
+      intrinsic_height = image.height
+      if intrinsic_width <= 0.0f32 || intrinsic_height <= 0.0f32
+        raise ArgumentError.new("SVG #{path.inspect} has no intrinsic size")
+      end
+
+      scale =
+        if requested_width = width
+          if requested_height = height
+            Math.min(requested_width / intrinsic_width, requested_height / intrinsic_height)
+          else
+            requested_width / intrinsic_width
+          end
+        elsif requested_height = height
+          requested_height / intrinsic_height
+        else
+          1.0
+        end
+
+      out_width = width || Math.max(1, (intrinsic_width * scale).round.to_i)
+      out_height = height || Math.max(1, (intrinsic_height * scale).round.to_i)
+      tx = ((out_width - intrinsic_width * scale) / 2.0).to_f32
+      ty = ((out_height - intrinsic_height * scale) / 2.0).to_f32
+      data = NanoSVG::Rasterizer.rasterize(
+        image,
+        tx,
+        ty,
+        scale.to_f32,
+        out_width,
+        out_height,
+      )
+      new(out_width, out_height, data.dup)
     end
 
     private def self.rasterize_svg(command : String, args : Array(String)) : Pixels?
@@ -188,6 +233,22 @@ module Crune
           copy[offset + 2] = color.b
           copy[offset + 3] = color.a
         end
+      end
+      Pixels.new(@width, @height, copy)
+    end
+
+    # Apply an icon tint, returning a new buffer.
+    def tinted(tint : Color, mode : TintMode = TintMode::Multiply) : self
+      copy = data.dup
+      offset = 0
+      while offset + 3 < copy.size
+        color = Color.new(copy[offset], copy[offset + 1], copy[offset + 2], copy[offset + 3])
+        tinted = color.tinted(tint, mode)
+        copy[offset] = tinted.r
+        copy[offset + 1] = tinted.g
+        copy[offset + 2] = tinted.b
+        copy[offset + 3] = tinted.a
+        offset += 4
       end
       Pixels.new(@width, @height, copy)
     end

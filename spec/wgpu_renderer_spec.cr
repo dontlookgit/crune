@@ -87,6 +87,30 @@ describe Crune::WgpuRenderer do
     renderer.image_cache_size.should eq(0)
   end
 
+  it "bakes image tints and reuses the tinted cache entry" do
+    root = Crune::Box.new(id: "root", direction: :column, padding: 0.0, background: "#000000")
+    root << Crune::Image.new(
+      "logo",
+      Crune::Pixels.solid(2, 2, Crune::Color.new(255, 255, 255, 255)),
+      width: 20.0,
+      height: 20.0,
+      fit: :fill,
+      tint: "#00FF00",
+      tint_mode: :replace,
+    )
+
+    renderer = Crune::WgpuRenderer.new
+    begin
+      app = Crune::App.new(root, width: 40, height: 40, renderer: renderer)
+      frame = app.render
+      frame.pixel(5, 5).should eq(Crune::Color.new(0, 255, 0))
+      app.render
+      renderer.image_cache_size.should eq(1)
+    ensure
+      renderer.close
+    end
+  end
+
   it "batches quads and images into one ordered pass" do
     root = Crune::Box.new(id: "root", direction: :column, padding: 0.0, background: "#000000")
     root << Crune::Box.new(

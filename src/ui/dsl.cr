@@ -270,6 +270,8 @@ module Crune
       fit : ImageFit | Symbol | String = ImageFit::Contain,
       opacity : Number = 1.0,
       radius : Number = 0.0,
+      tint : Color | String | Nil = nil,
+      tint_mode : TintMode | Symbol | String = TintMode::Multiply,
       **style,
     ) : Image
       pixels = case source
@@ -278,7 +280,13 @@ module Crune
                else
                  source
                end
-      options = {fit: fit, opacity: opacity, radius: radius}.merge(style)
+      options = {
+        fit:       fit,
+        opacity:   opacity,
+        radius:    radius,
+        tint:      tint,
+        tint_mode: tint_mode,
+      }.merge(style)
       add(Image.new(id || auto_id("image"), pixels, **options))
     end
 
@@ -346,7 +354,7 @@ module Crune
       item_count : Int32,
       *,
       id : String? = nil,
-      row_height : Float64,
+      row_height : Float64 | Proc(Int32, Float64),
       overscan : Int32 = 2,
       stick_bottom : Bool = false,
       edge_fade : Float64 = 0.0,

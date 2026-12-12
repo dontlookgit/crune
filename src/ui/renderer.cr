@@ -125,7 +125,7 @@ module Crune
       return if right <= left || bottom <= top
 
       pixels = image.pixels
-      if image.radius <= 0.0 && image.opacity >= 1.0 &&
+      if image.tint.nil? && image.radius <= 0.0 && image.opacity >= 1.0 &&
          image.source_x == 0.0 && image.source_y == 0.0 &&
          image.source_width == 1.0 && image.source_height == 1.0 &&
          (destination.x - destination.x.round).abs < 0.001 &&
@@ -145,6 +145,9 @@ module Crune
           color = image.pixels.sample(u, v)
           next if color.a == 0
 
+          if tint = image.tint
+            color = color.tinted(tint, image.tint_mode)
+          end
           color = color.fade(image.opacity)
           if mask
             coverage = mask.coverage(pixel_x + 0.5, pixel_y + 0.5)

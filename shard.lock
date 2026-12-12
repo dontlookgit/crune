@@ -1,5 +1,9 @@
 version: 2.0
 shards:
+  nanosvg:
+    git: https://github.com/orelsokolov/nanosvg.cr.git
+    version: 1.1.0
+
   stumpy_core:
     git: https://github.com/stumpycr/stumpy_core.git
     version: 1.9.1

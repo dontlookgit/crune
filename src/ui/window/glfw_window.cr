@@ -68,6 +68,8 @@ lib LibGLFW
   PLATFORM_WAYLAND = 0x00060003
   PLATFORM_X11     = 0x00060004
 
+  WINDOW_ATTRIB_VISIBLE = 0x00020004
+
   alias FramebufferSizeCallback = (Window, Int32, Int32) -> Void
   alias CursorPosCallback = (Window, Float64, Float64) -> Void
   alias MouseButtonCallback = (Window, Int32, Int32, Int32) -> Void
@@ -91,6 +93,11 @@ lib LibGLFW
   fun get_window_size = glfwGetWindowSize(window : Window, width : Int32*, height : Int32*) : Void
   fun get_cursor_pos = glfwGetCursorPos(window : Window, xpos : Float64*, ypos : Float64*) : Void
   fun set_window_size_limits = glfwSetWindowSizeLimits(window : Window, min_width : Int32, min_height : Int32, max_width : Int32, max_height : Int32) : Void
+  fun show_window = glfwShowWindow(window : Window) : Void
+  fun hide_window = glfwHideWindow(window : Window) : Void
+  fun focus_window = glfwFocusWindow(window : Window) : Void
+  fun get_window_attrib = glfwGetWindowAttrib(window : Window, attrib : Int32) : Int32
+  fun set_window_should_close = glfwSetWindowShouldClose(window : Window, value : Int32) : Void
 
   fun set_framebuffer_size_callback = glfwSetFramebufferSizeCallback(window : Window, callback : FramebufferSizeCallback) : Void*
   fun set_cursor_pos_callback = glfwSetCursorPosCallback(window : Window, callback : CursorPosCallback) : Void*
@@ -257,6 +264,28 @@ module Crune
 
     def should_close? : Bool
       @closed || LibGLFW.window_should_close(@handle) != 0
+    end
+
+    def should_close=(value : Bool) : Bool
+      LibGLFW.set_window_should_close(@handle, value ? 1 : 0) unless @handle.null?
+      value
+    end
+
+    def show : Nil
+      LibGLFW.show_window(@handle) unless @handle.null?
+    end
+
+    def hide : Nil
+      LibGLFW.hide_window(@handle) unless @handle.null?
+    end
+
+    def focus : Nil
+      LibGLFW.focus_window(@handle) unless @handle.null?
+    end
+
+    def visible? : Bool
+      return false if @handle.null?
+      LibGLFW.get_window_attrib(@handle, LibGLFW::WINDOW_ATTRIB_VISIBLE) != 0
     end
 
     def poll_events : Nil

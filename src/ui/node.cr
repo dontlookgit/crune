@@ -79,6 +79,24 @@ module Crune
       Color.new(adjust.call(r), adjust.call(g), adjust.call(b), a)
     end
 
+    # Apply an icon tint. Multiply preserves source shading; Replace recolors
+    # non-transparent pixels. In both modes the tint alpha multiplies source
+    # alpha.
+    def tinted(tint : Color, mode : TintMode = TintMode::Multiply) : self
+      alpha = (a.to_f64 * tint.a / 255.0).round.to_i
+      case mode
+      in .replace?
+        Color.new(tint.r, tint.g, tint.b, alpha)
+      in .multiply?
+        Color.new(
+          (r.to_f64 * tint.r / 255.0).round.to_i,
+          (g.to_f64 * tint.g / 255.0).round.to_i,
+          (b.to_f64 * tint.b / 255.0).round.to_i,
+          alpha,
+        )
+      end
+    end
+
     def to_s(io : IO) : Nil
       io << '#' << channel_hex(r) << channel_hex(g) << channel_hex(b)
       io << channel_hex(a) if a < 255
@@ -86,6 +104,35 @@ module Crune
 
     private def channel_hex(channel : UInt8) : String
       channel.to_s(16).rjust(2, '0').upcase
+    end
+  end
+
+  # How an image tint combines with source pixels.
+  enum TintMode
+    # Multiply source RGB by the tint RGB; preserves luminance variation.
+    Multiply
+    # Replace RGB with the tint color while preserving source alpha.
+    Replace
+
+    def self.parse(value : TintMode | Symbol | String) : self
+      case value
+      when TintMode
+        value
+      when Symbol
+        case value
+        when :multiply then Multiply
+        when :replace  then Replace
+        else
+          raise ArgumentError.new("invalid tint mode #{value.inspect}; expected :multiply or :replace")
+        end
+      else
+        case value.downcase
+        when "multiply" then Multiply
+        when "replace"  then Replace
+        else
+          raise ArgumentError.new("invalid tint mode #{value.inspect}; expected \"multiply\" or \"replace\"")
+        end
+      end
     end
   end
 
@@ -513,6 +560,8 @@ module Crune
 
     @on_click : Proc(Node, Nil)?
     @on_key : Proc(KeyPress, Nil)?
+    @on_focus : Proc(Nil)?
+    @on_blur : Proc(Nil)?
 
     def initialize(@id : String, @role : String, @label : String = "", @style : Style = Style.new)
       raise ArgumentError.new("node id must not be empty") if @id.empty?
@@ -529,6 +578,8 @@ module Crune
       @parent = nil
       @on_click = nil
       @on_key = nil
+      @on_focus = nil
+      @on_blur = nil
     end
 
     # Append a child while keeping parent links and traversal invariants intact.
@@ -646,6 +697,31 @@ module Crune
 
     def perform_key(event : KeyPress) : Nil
       @on_key.try &.call(event)
+    end
+
+    # Called when this node gains keyboard focus through `App#focus`, a click,
+    # or Tab navigation.
+    def on_focus(&handler : -> _) : Nil
+      @on_focus = -> {
+        handler.call
+        nil
+      }
+    end
+
+    # Called when focus leaves this node.
+    def on_blur(&handler : -> _) : Nil
+      @on_blur = -> {
+        handler.call
+        nil
+      }
+    end
+
+    def perform_focus : Nil
+      @on_focus.try &.call
+    end
+
+    def perform_blur : Nil
+      @on_blur.try &.call
     end
 
     # Depth-first, pre-order traversal including this node.

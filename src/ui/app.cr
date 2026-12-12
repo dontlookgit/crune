@@ -1,6 +1,8 @@
 require "./events"
 require "./spring"
 require "./pixels"
+require "./clipboard"
+require "./desktop"
 require "./node"
 require "./layout"
 require "./layout/yoga_layout"
@@ -52,6 +54,8 @@ module Crune
     getter time : Time::Span
     property title : String = "Crune"
     getter theme : Theme = Theme.dark
+    # When true, the window close button hides the window instead of exiting.
+    property keep_running_on_close : Bool = false
 
     @springs = Hash(String, Spring).new
     @index = Hash(String, Node).new
@@ -61,6 +65,10 @@ module Crune
     @key_handlers = [] of Proc(KeyPress, Nil)
     @close_handlers = [] of Proc(Nil)
     @drop_handlers = [] of Proc(Array(String), Nil)
+    @show_handlers = [] of Proc(Nil)
+    @hide_handlers = [] of Proc(Nil)
+    @reopen_handlers = [] of Proc(Nil)
+    @hidden = false
     @window_hover_id : String?
     @window_pressed_id : String?
     @window_left_down = false
@@ -69,6 +77,7 @@ module Crune
     @text_select_cursor : Int32?
     @focused_node_id : String?
     @clipboard_text : String = ""
+    @clipboard_content : ClipboardContent = ClipboardContent.new
     @clipboard_window : GlfwWindow?
     @window : GlfwWindow?
     @window_icon : Pixels?
@@ -306,17 +315,67 @@ module Crune
       @events.enqueue(ReplaceText.new(text, node_id))
     end
 
-    # Read the system clipboard in windowed mode, or the in-memory clipboard in
-    # headless mode.
+    # Read the text clipboard. Use `clipboard_content` for images and file lists.
     def clipboard : String
       read_clipboard
     end
 
-    # Write the system clipboard in windowed mode, or the in-memory clipboard
-    # in headless mode.
+    # Replace the clipboard with text. Use `clipboard_content=` for images/files.
     def clipboard=(text : String) : String
-      write_clipboard(text)
+      self.clipboard_content = ClipboardContent.new(text: text)
       text
+    end
+
+    # Read the clipboard as text, image, and/or file list. Native image/file
+    # formats use wl-clipboard/xclip on Linux; other platforms fall back to the
+    # in-process headless clipboard.
+    def clipboard_content : ClipboardContent
+      if window = @clipboard_window
+        text = window.clipboard_text
+        files = Desktop.clipboard_files
+        image = files ? nil : Desktop.clipboard_image
+        content = ClipboardContent.new(
+          text: text.empty? ? nil : text,
+          image: image,
+          files: files,
+        )
+        return content unless content.empty?
+      end
+      @clipboard_content
+    end
+
+    # Write text, image, or files. If multiple forms are present, files win,
+    # then image, then text, because Linux clipboard owners expose one payload
+    # at a time.
+    def clipboard_content=(content : ClipboardContent) : ClipboardContent
+      if window = @clipboard_window
+        if files = content.files
+          Desktop.write_clipboard_files(files)
+        elsif image = content.image
+          Desktop.write_clipboard_image(image)
+        elsif text = content.text
+          window.clipboard_text = text
+        end
+      end
+      @clipboard_content = content
+      @clipboard_text = content.text || ""
+      content
+    end
+
+    def copy_image(pixels : Pixels) : Nil
+      self.clipboard_content = ClipboardContent.image(pixels)
+    end
+
+    def copy_files(paths : Enumerable(String)) : Nil
+      self.clipboard_content = ClipboardContent.files(paths)
+    end
+
+    def clipboard_image : Pixels?
+      clipboard_content.image
+    end
+
+    def clipboard_files : Array(String)?
+      clipboard_content.files
     end
 
     # Queue an IME composition update for a text input. Platform IME backends
@@ -337,9 +396,14 @@ module Crune
     # event does this for you.
     def focus(node_id : String) : Nil
       target = node(node_id)
-      clear_focus
+      previous = focused_node
+      return if previous && previous.same?(target) && target.state.focused
+
+      @root.each_node { |node| node.state.focused = false }
+      previous.perform_blur if previous && !previous.same?(target)
       target.state.focused = true
       @focused_node_id = target.id
+      target.perform_focus
     end
 
     # Drain events and advance animations by one deterministic frame.
@@ -430,6 +494,62 @@ module Crune
         handler.call(paths)
         nil
       }
+    end
+
+    # Register a callback for window show/hide/reopen transitions.
+    def on_show(&handler : -> _) : Nil
+      @show_handlers << -> {
+        handler.call
+        nil
+      }
+    end
+
+    def on_hide(&handler : -> _) : Nil
+      @hide_handlers << -> {
+        handler.call
+        nil
+      }
+    end
+
+    # Called when a hidden window becomes visible again.
+    def on_reopen(&handler : -> _) : Nil
+      @reopen_handlers << -> {
+        handler.call
+        nil
+      }
+    end
+
+    def hidden? : Bool
+      @hidden
+    end
+
+    def visible? : Bool
+      !@hidden
+    end
+
+    # Hide the desktop window. The loop keeps running so timers and tray/hotkey
+    # work can continue; use `show` or `toggle_visibility` to restore it.
+    def hide : Nil
+      return if @hidden
+      @hidden = true
+      @window.try &.hide
+      @hide_handlers.each &.call
+    end
+
+    # Restore and focus a hidden desktop window.
+    def show : Nil
+      return unless @hidden
+      @hidden = false
+      if window = @window
+        window.show
+        window.focus
+      end
+      @show_handlers.each &.call
+      @reopen_handlers.each &.call
+    end
+
+    def toggle_visibility : Nil
+      @hidden ? show : hide
     end
 
     # Ask a running windowed loop to exit at the next frame.
@@ -541,8 +661,14 @@ module Crune
       @close_requested = false
       window.window_icon = @window_icon.not_nil! if @window_icon
       window.cursor = @preferred_cursor.not_nil! if @preferred_cursor
+      window.hide if @hidden
       window.on_close = -> {
-        @close_requested = true
+        if keep_running_on_close
+          hide
+          window.should_close = false
+        else
+          @close_requested = true
+        end
         nil
       }
       window.on_drop = ->(paths : Array(String)) {
@@ -610,7 +736,7 @@ module Crune
         last_frame = now
 
         tick(delta)
-        gpu.render_to_surface(@root, @viewport)
+        gpu.render_to_surface(@root, @viewport) unless @hidden
         frame_index += 1
 
         elapsed = (monotonic_now - now).total_seconds
@@ -773,8 +899,10 @@ module Crune
       if id = @focused_node_id
         target = index[id]?
         if target.nil? || !target.visible_in_tree? || target.effectively_disabled?
+          previous = focused_node
           @root.each_node { |node| node.state.focused = false }
           @focused_node_id = nil
+          previous.try &.perform_blur
         end
       end
     end
@@ -1024,8 +1152,10 @@ module Crune
     end
 
     private def clear_focus : Nil
+      previous = focused_node
       @root.each_node { |node| node.state.focused = false }
       @focused_node_id = nil
+      previous.try &.perform_blur
     end
 
     private def focused_node : Node?

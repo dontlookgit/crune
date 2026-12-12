@@ -15,6 +15,8 @@ module Crune
     getter fit : ImageFit
     getter opacity : Float64
     getter radius : Float64
+    getter tint : Color?
+    getter tint_mode : TintMode
 
     def initialize(
       id : String,
@@ -23,11 +25,15 @@ module Crune
       fit : ImageFit | Symbol | String = ImageFit::Contain,
       opacity : Number = 1.0,
       radius : Number = 0.0,
+      tint : Color | String | Nil = nil,
+      tint_mode : TintMode | Symbol | String = TintMode::Multiply,
       **style_options,
     )
       @fit = ImageFit.parse(fit)
       @opacity = opacity.to_f64.clamp(0.0, 1.0)
       @radius = Math.max(0.0, radius.to_f64)
+      @tint = Color.parse(tint)
+      @tint_mode = TintMode.parse(tint_mode)
       super(id, "image", "", Style.new(**{direction: FlexDirection::Row}.merge(style_options)))
     end
 
@@ -77,6 +83,8 @@ module Crune
         clip: clip,
         opacity: opacity,
         radius: radius * scale,
+        tint: @tint,
+        tint_mode: @tint_mode,
       )
       ops
     end

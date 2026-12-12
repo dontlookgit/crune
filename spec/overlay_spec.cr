@@ -161,6 +161,8 @@ describe Crune::Modal do
     app = Crune::App.new(root, width: 400, height: 300, renderer: Crune::SoftwareRenderer.new)
     modal.open
     app.layout!
+    blurred = false
+    input.on_blur { blurred = true }
     app.focus("dialog-field")
     input.focused?.should be_true
 
@@ -168,6 +170,7 @@ describe Crune::Modal do
     app.tick
     app.focused_node_id.should be_nil
     input.focused?.should be_false
+    blurred.should be_true
   end
 end
 
@@ -252,6 +255,35 @@ describe Crune::VirtualList do
     row = list.find("row-500").not_nil!
     row.frame.y.should be >= list.frame.y
     row.frame.y.should be < list.frame.bottom
+  end
+
+  it "supports variable row heights" do
+    heights = [20.0, 40.0, 60.0, 20.0, 100.0, 30.0]
+    root = Crune::Box.new(id: "root", direction: :column, padding: 0.0, background: "#000000")
+    list = Crune::VirtualList.new(
+      "rows",
+      heights.size,
+      row_height: ->(index : Int32) { heights[index] },
+      height: 100.0,
+      builder: ->(index : Int32) { Crune::Text.new("row-#{index}", "Row #{index}", width: 100.0) },
+    )
+    root << list
+
+    app = Crune::App.new(root, width: 200, height: 200, renderer: Crune::SoftwareRenderer.new)
+    app.layout!
+
+    list.row_height_at(1).should eq(40.0)
+    list.max_scroll_y.should eq(heights.sum - 100.0)
+
+    list.scroll_to_index(2)
+    app.layout!
+    list.find("row-2").not_nil!.frame.y.should be_close(list.frame.y, 0.01)
+    list.find("row-3").not_nil!.frame.y.should be_close(list.frame.y + 60.0, 0.01)
+
+    list.scroll_to_index(4)
+    app.layout!
+    list.find("row-0").should be_nil
+    list.find("row-4").not_nil!.frame.y.should be_close(list.frame.y, 0.01)
   end
 
   it "rebuilds cached rows after refresh" do

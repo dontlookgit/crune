@@ -207,7 +207,7 @@
           {
             "id": "version",
             "role": "text",
-            "label": "v1.2.0",
+            "label": "v1.3.0",
             "state": {
               "hovered": false,
               "focused": false,

@@ -201,7 +201,9 @@ module Crune
       address : UInt64,
       width : Int32,
       height : Int32,
-      linearize : Bool
+      linearize : Bool,
+      tint : Color?,
+      tint_mode : TintMode
 
     private record ImageCacheEntry,
       pixels : Pixels,
@@ -766,6 +768,8 @@ module Crune
         pixels.width,
         pixels.height,
         linearize,
+        image.tint,
+        image.tint_mode,
       )
       if entry = @image_cache[key]?
         @image_cache_order.delete(key)
@@ -773,7 +777,7 @@ module Crune
         return entry.view
       end
 
-      texture, view = create_image_texture(device, pixels, linearize)
+      texture, view = create_image_texture(device, pixels, linearize, image.tint, image.tint_mode)
       @image_cache[key] = ImageCacheEntry.new(pixels, texture, view)
       @image_cache_order << key
       @image_cache_bytes += pixel_bytes(pixels)
@@ -785,8 +789,11 @@ module Crune
       device : WGPU::Device,
       pixels : Pixels,
       linearize : Bool,
+      tint : Color?,
+      tint_mode : TintMode,
     ) : {WGPU::Texture, WGPU::TextureView}
-      data = linearize ? linearized_rgba(pixels.data) : pixels.data
+      source = tint ? pixels.tinted(tint, tint_mode) : pixels
+      data = linearize ? linearized_rgba(source.data) : source.data
       texture = device.create_texture(
         pixels.width,
         pixels.height,

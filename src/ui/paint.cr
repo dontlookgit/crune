@@ -14,6 +14,8 @@ module Crune
     getter source_height : Float64
     getter opacity : Float64
     getter radius : Float64
+    getter tint : Color?
+    getter tint_mode : TintMode
 
     def initialize(
       @pixels : Pixels,
@@ -25,6 +27,8 @@ module Crune
       @source_height : Float64 = 1.0,
       @opacity : Float64 = 1.0,
       @radius : Float64 = 0.0,
+      @tint : Color? = nil,
+      @tint_mode : TintMode = TintMode::Multiply,
     )
     end
 
@@ -36,6 +40,8 @@ module Crune
       clip : Rect? = nil,
       opacity : Float64 = 1.0,
       radius : Float64 = 0.0,
+      tint : Color? = nil,
+      tint_mode : TintMode = TintMode::Multiply,
     ) : self
       rect, source_x, source_y, source_width, source_height =
         Pixels.fit_rect(destination, pixels.width, pixels.height, fit)
@@ -49,6 +55,8 @@ module Crune
         source_height,
         opacity,
         radius,
+        tint,
+        tint_mode,
       )
     end
 
@@ -63,6 +71,8 @@ module Crune
         @source_height,
         @opacity,
         @radius,
+        @tint,
+        @tint_mode,
       )
     end
 
@@ -77,6 +87,8 @@ module Crune
         @source_height,
         value.clamp(0.0, 1.0),
         @radius,
+        @tint,
+        @tint_mode,
       )
     end
   end
@@ -222,6 +234,8 @@ module Crune
       fit : ImageFit | Symbol | String = ImageFit::Fill,
       opacity : Number = 1.0,
       radius : Number = 0.0,
+      tint : Color | String | Nil = nil,
+      tint_mode : TintMode | Symbol | String = TintMode::Multiply,
     ) : Nil
       logical = destination || bounds
       physical = Rect.new(
@@ -237,6 +251,8 @@ module Crune
         clip: @clip,
         opacity: opacity.to_f64.clamp(0.0, 1.0),
         radius: radius.to_f64 * @scale,
+        tint: Color.parse(tint),
+        tint_mode: TintMode.parse(tint_mode),
       )
     end
 

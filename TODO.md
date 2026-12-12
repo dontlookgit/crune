@@ -1,4 +1,4 @@
-# Crune v1.2 Follow-ups
+# Crune Follow-ups
 
 Items deferred from the v1.2 review. Completed in this round:
 
@@ -6,6 +6,29 @@ Items deferred from the v1.2 review. Completed in this round:
 - [x] Single render pass per frame (quads + images batched together).
 - [x] Software filled/stroked rounded-shape row/band fast paths.
 - [x] Opaque software fills and aligned 1:1 image blits.
+
+## Completed in 1.3.0
+
+- [x] Bundled pure-Crystal SVG rasterization through `nanosvg`.
+- [x] Image tint/recolor (`:multiply` and `:replace`).
+- [x] `on_focus` / `on_blur` callbacks for nodes and text inputs.
+- [x] Multi-file file dialog (`Desktop.open_files`).
+- [x] Clipboard text/image/file-list content (Linux native).
+- [x] Variable-height `VirtualList` rows.
+- [x] Window show/hide/reopen and keep-running-on-close.
+- [x] Tray in-process actions, mutable state, and show/hide/reopen on Linux.
+
+## Still open
+
+- [ ] Windows and macOS tray backends. Linux uses `yad --notification
+      --listen`; other platforms currently report `available? == false`.
+- [ ] Native image/file clipboard formats on Windows and macOS.
+- [ ] Replace the tray action-file polling with a FIFO or Unix socket to remove
+      the polling latency/race window.
+- [ ] Variable-height lists resolve all row heights on layout/`refresh` (O(n));
+      use a Fenwick tree or lazy heights for very large dynamic lists.
+- [ ] SVG clip paths, masks, filters, patterns, and markers. The bundled
+      parser intentionally supports the common shape/path/gradient subset.
 
 ## Performance
 

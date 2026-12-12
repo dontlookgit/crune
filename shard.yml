@@ -1,5 +1,5 @@
 name: crune
-version: 1.2.0
+version: 1.3.0
 
 authors:
   - Crune Contributors
@@ -24,3 +24,7 @@ dependencies:
   wgpu:
     github: raj/wgpu-cr
     commit: 40bdc4994e74f41e70c1662ea71f6dad1887484b
+
+  nanosvg:
+    github: OrelSokolov/nanosvg.cr
+    version: ~> 1.1.0
