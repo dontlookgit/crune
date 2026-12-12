@@ -59,4 +59,25 @@ describe Crune::WgpuRenderer do
       renderer.close
     end
   end
+
+  it "renders textured images offscreen" do
+    root = Crune::Box.new(id: "root", direction: :column, padding: 0.0, background: "#000000")
+    root << Crune::Image.new(
+      "logo",
+      Crune::Pixels.solid(2, 2, Crune::Color.new(0, 200, 255, 255)),
+      width: 20.0,
+      height: 20.0,
+      fit: :fill,
+    )
+
+    renderer = Crune::WgpuRenderer.new
+    begin
+      app = Crune::App.new(root, width: 40, height: 40, renderer: renderer)
+      frame = app.render
+      frame.pixel(5, 5).should eq(Crune::Color.new(0, 200, 255))
+      frame.pixel(25, 25).should eq(Crune::Color.new(0, 0, 0))
+    ensure
+      renderer.close
+    end
+  end
 end

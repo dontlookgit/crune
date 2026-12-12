@@ -222,6 +222,86 @@ module Crune
     Absolute
   end
 
+  # Mouse cursor shown when the pointer is over a node.
+  enum Cursor
+    Default
+    Pointer
+    Text
+    Crosshair
+    ResizeHorizontal
+    ResizeVertical
+    NotAllowed
+
+    def self.parse(value : Cursor | Symbol | String) : self
+      case value
+      when Cursor
+        value
+      when Symbol
+        case value
+        when :default                       then Default
+        when :pointer, :hand                then Pointer
+        when :text, :ibeam                  then Text
+        when :crosshair                     then Crosshair
+        when :resize_horizontal, :ew_resize then ResizeHorizontal
+        when :resize_vertical, :ns_resize   then ResizeVertical
+        when :not_allowed, :forbidden       then NotAllowed
+        else
+          raise ArgumentError.new("invalid cursor #{value.inspect}")
+        end
+      else
+        case value.downcase
+        when "default"                        then Default
+        when "pointer", "hand"                then Pointer
+        when "text", "ibeam"                  then Text
+        when "crosshair"                      then Crosshair
+        when "resize_horizontal", "ew-resize" then ResizeHorizontal
+        when "resize_vertical", "ns-resize"   then ResizeVertical
+        when "not_allowed", "forbidden"       then NotAllowed
+        else
+          raise ArgumentError.new("invalid cursor #{value.inspect}")
+        end
+      end
+    end
+  end
+
+  # Horizontal alignment of text inside its content box.
+  enum TextAlign
+    Start
+    Center
+    End
+
+    def self.parse(value : TextAlign | Symbol | String) : self
+      case value
+      when TextAlign
+        value
+      when Symbol
+        case value
+        when :start, :left then Start
+        when :center       then Center
+        when :end, :right  then End
+        else
+          raise ArgumentError.new("invalid text alignment #{value.inspect}; expected :start, :center, or :end")
+        end
+      else
+        case value.downcase
+        when "start", "left" then Start
+        when "center"        then Center
+        when "end", "right"  then End
+        else
+          raise ArgumentError.new("invalid text alignment #{value.inspect}; expected \"start\", \"center\", or \"end\"")
+        end
+      end
+    end
+
+    def to_snake : String
+      case self
+      in .start?  then "start"
+      in .center? then "center"
+      in .end?    then "end"
+      end
+    end
+  end
+
   # Coerce enum-like style values given as enum members, symbols, or strings.
   # Symbols and strings accept snake_case (`:space_between`).
   module StyleEnum
@@ -273,6 +353,21 @@ module Crune
     property font_scale : Int32
     getter font_family : String
     getter font_size : Int32?
+    # Horizontal alignment of text inside its content box.
+    property text_align : TextAlign
+    # Extra horizontal tracking between characters, in logical pixels.
+    property letter_spacing : Float64
+    # Preferred face weight (100..900). Used to select a registered weight
+    # variant such as `"Inter:700"`, falling back to the family face.
+    property font_weight : Int32
+    # Clamp rendered text to this many lines. Nil means no limit.
+    property max_lines : Int32?
+    # Append `"..."` when `max_lines` truncates wrapped text.
+    property? ellipsis : Bool
+    # Paint/hit-test order among siblings. Higher values draw above lower ones.
+    property z_index : Int32
+    # Cursor shown while the pointer is over this node or its descendants.
+    property cursor : Cursor?
 
     def initialize(
       direction : FlexDirection | Symbol | String = FlexDirection::Column,
@@ -305,6 +400,13 @@ module Crune
       left : Float64? = nil,
       radius : Float64 = 0.0,
       text_wrap : Bool = false,
+      text_align : TextAlign | Symbol | String = TextAlign::Start,
+      letter_spacing : Float64 = 0.0,
+      font_weight : Int32 = 400,
+      max_lines : Int32? = nil,
+      ellipsis : Bool = false,
+      z_index : Int32 = 0,
+      cursor : Cursor | Symbol | String | Nil = nil,
     )
       @direction = FlexDirection.parse(direction)
       @padding = validate_non_negative("padding", padding)
@@ -333,6 +435,13 @@ module Crune
       @border_width = validate_non_negative("border_width", border_width)
       @radius = validate_non_negative("radius", radius)
       @text_wrap = text_wrap
+      @text_align = TextAlign.parse(text_align)
+      @letter_spacing = letter_spacing
+      @font_weight = font_weight.clamp(1, 1000)
+      @max_lines = validate_max_lines(max_lines)
+      @ellipsis = ellipsis
+      @z_index = z_index
+      @cursor = cursor.nil? ? nil : Cursor.parse(cursor)
       @font_scale = font_scale
       raise ArgumentError.new("font_scale must be at least 1") if @font_scale < 1
       @font_family = validate_font_family(font_family)
@@ -369,6 +478,13 @@ module Crune
       raise ArgumentError.new("#{name} must not be negative") if value < 0.0
       value
     end
+
+    private def validate_max_lines(value : Int32?) : Int32?
+      if lines = value
+        raise ArgumentError.new("max_lines must be greater than zero") if lines < 1
+      end
+      value
+    end
   end
 
   # The unified widget and agent-accessibility tree.
@@ -379,6 +495,8 @@ module Crune
     getter id : String
     getter role : String
     property label : String
+    # Hidden nodes and their subtrees are skipped by rendering and hit testing.
+    property visible : Bool = true
     property state : NodeState
     property style : Style
     property frame : Rect
@@ -539,6 +657,26 @@ module Crune
       end
     end
 
+    # Direct children in back-to-front paint order. Higher `z_index` values
+    # draw later and win hit testing; equal values preserve insertion order.
+    def paint_children : Array(Node)
+      return @children unless @children.any? { |child| child.style.z_index != 0 }
+      indexed = @children.map_with_index { |child, index| {child.style.z_index, index, child} }
+      indexed.sort_by! { |entry| {entry[0], entry[1]} }
+      indexed.map { |entry| entry[2] }
+    end
+
+    # Depth-first traversal in back-to-front paint order. The last matching
+    # node is the topmost one under a point.
+    def each_node_paint_order(& : Node ->) : Nil
+      stack = [self] of Node
+      while node = stack.pop?
+        next unless node.visible
+        yield node
+        node.paint_children.reverse_each { |child| stack << child }
+      end
+    end
+
     def find(id : String) : Node?
       stack = [self] of Node
       while node = stack.pop?
@@ -564,16 +702,49 @@ module Crune
       false
     end
 
+    # True when this node and every ancestor is visible.
+    def visible_in_tree? : Bool
+      node = self
+      while node
+        return false unless node.visible
+        node = node.parent
+      end
+      true
+    end
+
     # True for nodes that should receive pointer interaction.
     def interactive? : Bool
+      return false unless visible_in_tree?
       return false if effectively_disabled?
       @role.in?("button", "text_input") || !@on_click.nil?
     end
 
     # Nodes that participate in Tab/Shift+Tab focus cycling.
     def focusable? : Bool
+      return false unless visible_in_tree?
       return false if effectively_disabled?
       @role.in?("button", "text_input") || !@on_click.nil? || !@on_key.nil?
+    end
+
+    # Cursor shown while the pointer is over this node. Explicit `Style#cursor`
+    # values inherit from ancestors; otherwise text inputs get an I-beam and
+    # interactive nodes or their descendants get a hand.
+    def effective_cursor : Cursor
+      node = self
+      while node
+        if cursor = node.style.cursor
+          return cursor
+        end
+        node = node.parent
+      end
+
+      node = self
+      while node
+        return Cursor::Text if node.role == "text_input"
+        return Cursor::Pointer if node.interactive?
+        node = node.parent
+      end
+      Cursor::Default
     end
 
     # Nodes whose `text_for_render` is measured and painted.
@@ -587,6 +758,23 @@ module Crune
       [] of Quad
     end
 
+    # Whether `decorations` can produce anything this frame. Renderers use this
+    # to skip an allocation for the common case.
+    def has_decorations? : Bool
+      false
+    end
+
+    # Quads painted after this node's descendants, clipped to `clip` by the
+    # caller. Used for scroll edge fades and other foreground overlays.
+    def overlays(frame : Rect, scale : Float64, clip : Rect?) : Array(Quad)
+      [] of Quad
+    end
+
+    # Whether `overlays` can produce anything this frame.
+    def has_overlays? : Bool
+      false
+    end
+
     # Logical space reserved before the label (e.g. a checkbox's box).
     def label_offset_x : Float64
       0.0
@@ -595,6 +783,13 @@ module Crune
     # Minimum content-box height, independent of the label's text height.
     def min_content_height : Float64
       0.0
+    end
+
+    # Natural content size for leaf nodes that are neither text nor containers
+    # (images, canvases, shapes). Layout engines use it when no explicit width
+    # or height is set. Returns `{width, height}` in logical pixels.
+    def intrinsic_size : {Float64, Float64}?
+      nil
     end
 
     # Copy retained, user-driven state from the node this one replaces when a
@@ -607,6 +802,11 @@ module Crune
 
     # Hook called by App after every layout pass, before clips are computed.
     def post_layout : Nil
+    end
+
+    # Second layout hook for widgets that must position themselves relative to
+    # already-positioned siblings (popups anchored to nodes).
+    def late_post_layout : Nil
     end
 
     def scrollable? : Bool
@@ -622,9 +822,44 @@ module Crune
     def replace_text(text : String) : Nil
     end
 
+    # IME composition hooks. Plain nodes ignore both.
+    def preedit=(text : String) : String
+      text
+    end
+
+    def commit_preedit(text : String) : Nil
+      insert_text(text)
+    end
+
+    # Selection/undo hooks for text-like widgets. Plain nodes have no range.
+    def selected_text : String?
+      nil
+    end
+
+    def select_all : Nil
+    end
+
+    def select_range(start_index : Int32, end_index : Int32) : Nil
+    end
+
+    def delete_selection : Nil
+    end
+
+    def undo : Nil
+    end
+
+    def redo : Nil
+    end
+
     # Nodes activated (clicked) by Enter/Space while focused.
     def activatable? : Bool
       @role.in?("button", "checkbox", "switch")
+    end
+
+    # Character index nearest a logical point, for text widgets. Plain nodes
+    # always return zero.
+    def index_at(x : Float64, y : Float64) : Int32
+      0
     end
 
     # Hook for app-level theme changes; widgets with extra theme-derived colors
@@ -657,6 +892,18 @@ module Crune
     # Text-input integration hooks. Plain text/button nodes use their label.
     def input_value : String?
       nil
+    end
+
+    # Value exposed in public JSON snapshots. Secure inputs override this to
+    # redact their contents.
+    def snapshot_value : String?
+      input_value
+    end
+
+    # Text copied by the default Ctrl/Cmd+C path. Secure inputs override this
+    # so only an explicit selection can be copied.
+    def copyable_text : String?
+      input_value
     end
 
     # Checked state for checkbox-like widgets, nil otherwise.
@@ -699,8 +946,8 @@ module Crune
   # A container using row or column flow. Every `Style` option (`padding`,
   # `gap`, `align_items`, `radius`, ...) is accepted as a named argument.
   class Box < Node
-    def initialize(id : String, *, label : String = "", children : Array(Node)? = nil, **style)
-      super(id, "container", label, Style.new(**style))
+    def initialize(id : String, *, label : String = "", role : String = "container", children : Array(Node)? = nil, **style)
+      super(id, role, label, Style.new(**style))
       children.try &.each { |child| add(child) }
     end
   end
@@ -713,10 +960,8 @@ module Crune
     end
 
     def text_for_render : String
-      return @label unless style.text_wrap?
-
       width = frame.width - style.content_inset * 2.0
-      width > 0.0 ? TextMetrics.wrap(@label, style, width) : @label
+      TextMetrics.layout_text(@label, style, width)
     end
 
     def measure_text : String
@@ -835,6 +1080,13 @@ module Crune
     getter left : Float64?
     getter radius : Float64?
     getter text_wrap : Bool?
+    getter text_align : String?
+    getter letter_spacing : Float64?
+    getter font_weight : Int32?
+    getter max_lines : Int32?
+    getter ellipsis : Bool?
+    getter z_index : Int32?
+    getter cursor : String?
 
     def initialize(
       @flex_direction : String,
@@ -867,6 +1119,13 @@ module Crune
       @left : Float64? = nil,
       @radius : Float64? = nil,
       @text_wrap : Bool? = nil,
+      @text_align : String? = nil,
+      @letter_spacing : Float64? = nil,
+      @font_weight : Int32? = nil,
+      @max_lines : Int32? = nil,
+      @ellipsis : Bool? = nil,
+      @z_index : Int32? = nil,
+      @cursor : String? = nil,
     )
     end
 
@@ -902,6 +1161,13 @@ module Crune
         left: style.left,
         radius: style.radius > 0.0 ? style.radius : nil,
         text_wrap: style.text_wrap? ? true : nil,
+        text_align: style.text_align.start? ? nil : style.text_align.to_snake,
+        letter_spacing: style.letter_spacing == 0.0 ? nil : style.letter_spacing,
+        font_weight: style.font_weight == 400 ? nil : style.font_weight,
+        max_lines: style.max_lines,
+        ellipsis: style.ellipsis? ? true : nil,
+        z_index: style.z_index == 0 ? nil : style.z_index,
+        cursor: style.cursor.try(&.to_s.underscore),
       )
     end
   end
@@ -952,7 +1218,7 @@ module Crune
         state: StateSnapshot.from(node.state),
         frame: node.frame,
         clip: node.clip,
-        value: node.input_value,
+        value: node.snapshot_value,
         checked: node.checked_value,
         progress: node.progress_value,
         scroll_offset_x: node.scroll_offset_x,

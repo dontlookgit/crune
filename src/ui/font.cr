@@ -65,13 +65,14 @@ module Crune
       @kerning = Hash(Tuple(Int32, UInt32, UInt32), Float64).new
     end
 
-    # Width of the widest line in pixels, including cached kerning advances.
-    def measure_width(text : String, pixel_size : Int32) : Float64
+    # Width of the widest line in pixels, including cached kerning advances and
+    # optional extra tracking between characters.
+    def measure_width(text : String, pixel_size : Int32, letter_spacing : Float64 = 0.0) : Float64
       size = clamp_size(pixel_size)
       max_width = 0.0
 
       BitmapFont.lines(text).each do |line|
-        width = line_width(line, size)
+        width = line_width(line, size, letter_spacing)
         max_width = width if width > max_width
       end
 
@@ -101,7 +102,7 @@ module Crune
     #
     # The block receives `x, y, width, height, alpha` where the rectangle is in
     # pixel coordinates and `alpha` is 0..255 grayscale coverage.
-    def each_glyph_run(text : String, pixel_size : Int32, origin_x : Float64, baseline_y : Float64, &) : Nil
+    def each_glyph_run(text : String, pixel_size : Int32, origin_x : Float64, baseline_y : Float64, letter_spacing : Float64 = 0.0, &) : Nil
       size = clamp_size(pixel_size)
       line_height = self.line_height(size)
 
@@ -110,7 +111,8 @@ module Crune
         previous_glyph_index : UInt32? = nil
         baseline = baseline_y + line_index.to_f64 * line_height
 
-        line.each_char do |char|
+        chars = line.chars
+        chars.each_with_index do |char, char_index|
           glyph = glyph_for(char.ord.to_u32, size)
           if previous = previous_glyph_index
             pen_x += kerning_between(previous, glyph.glyph_index, size)
@@ -130,6 +132,7 @@ module Crune
           end
 
           pen_x += glyph.advance
+          pen_x += letter_spacing if char_index + 1 < chars.size
           previous_glyph_index = glyph.glyph_index
         end
       end
@@ -180,16 +183,18 @@ module Crune
       @current_pixel_size = size
     end
 
-    private def line_width(line : String, size : Int32) : Float64
+    private def line_width(line : String, size : Int32, letter_spacing : Float64 = 0.0) : Float64
       pen_x = 0.0
       previous_glyph_index : UInt32? = nil
+      chars = line.chars
 
-      line.each_char do |char|
+      chars.each_with_index do |char, char_index|
         glyph = glyph_for(char.ord.to_u32, size)
         if previous = previous_glyph_index
           pen_x += kerning_between(previous, glyph.glyph_index, size)
         end
         pen_x += glyph.advance
+        pen_x += letter_spacing if char_index + 1 < chars.size
         previous_glyph_index = glyph.glyph_index
       end
 

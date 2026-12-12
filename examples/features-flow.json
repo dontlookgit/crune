@@ -1,0 +1,10 @@
+[
+  { "type": "click", "node": "actions" },
+  { "type": "tick" },
+  { "type": "click", "node": "duplicate" },
+  { "type": "tick" },
+  { "type": "click", "node": "show-about" },
+  { "type": "tick" },
+  { "type": "click", "node": "close-about" },
+  { "type": "tick" }
+]

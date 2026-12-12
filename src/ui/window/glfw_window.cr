@@ -3,6 +3,8 @@
 # GLFW is always initialized with `GLFW_CLIENT_API = GLFW_NO_API`: wgpu owns
 # the presentation surface, so GLFW must not create an OpenGL context.
 
+require "../pixels"
+
 {% if flag?(:darwin) %}
   @[Link(ldflags: "-L/opt/homebrew/lib -L/usr/local/lib -lglfw -Wl,-rpath,/opt/homebrew/lib -Wl,-rpath,/usr/local/lib -framework Cocoa -framework QuartzCore -framework Metal -lobjc")]
 {% elsif flag?(:win32) %}
@@ -13,6 +15,13 @@
 lib LibGLFW
   alias Window = Void*
   alias Monitor = Void*
+  alias Cursor = Void*
+
+  struct Image
+    width : Int32
+    height : Int32
+    pixels : UInt8*
+  end
 
   CLIENT_API = 0x00022001
   NO_API     =          0
@@ -23,6 +32,14 @@ lib LibGLFW
   REPEAT  = 2
 
   MOUSE_BUTTON_LEFT = 0
+
+  CURSOR_ARROW       = 0x00036001
+  CURSOR_IBEAM       = 0x00036002
+  CURSOR_CROSSHAIR   = 0x00036003
+  CURSOR_HAND        = 0x00036004
+  CURSOR_HRESIZE     = 0x00036005
+  CURSOR_VRESIZE     = 0x00036006
+  CURSOR_NOT_ALLOWED = 0x00036007
 
   MOD_SHIFT   = 0x0001
   MOD_CONTROL = 0x0002
@@ -57,6 +74,8 @@ lib LibGLFW
   alias KeyCallback = (Window, Int32, Int32, Int32, Int32) -> Void
   alias CharCallback = (Window, UInt32) -> Void
   alias ScrollCallback = (Window, Float64, Float64) -> Void
+  alias CloseCallback = (Window) -> Void
+  alias DropCallback = (Window, Int32, UInt8**) -> Void
 
   fun init = glfwInit : Int32
   fun init_hint = glfwInitHint(hint : Int32, value : Int32) : Void
@@ -79,6 +98,12 @@ lib LibGLFW
   fun set_key_callback = glfwSetKeyCallback(window : Window, callback : KeyCallback) : Void*
   fun set_char_callback = glfwSetCharCallback(window : Window, callback : CharCallback) : Void*
   fun set_scroll_callback = glfwSetScrollCallback(window : Window, callback : ScrollCallback) : Void*
+  fun set_window_close_callback = glfwSetWindowCloseCallback(window : Window, callback : CloseCallback) : Void*
+  fun set_drop_callback = glfwSetDropCallback(window : Window, callback : DropCallback) : Void*
+  fun set_window_icon = glfwSetWindowIcon(window : Window, count : Int32, images : Image*) : Void
+  fun create_standard_cursor = glfwCreateStandardCursor(shape : Int32) : Cursor
+  fun destroy_cursor = glfwDestroyCursor(cursor : Cursor) : Void
+  fun set_cursor = glfwSetCursor(window : Window, cursor : Cursor) : Void
   fun get_clipboard_string = glfwGetClipboardString(window : Window) : LibC::Char*
   fun set_clipboard_string = glfwSetClipboardString(window : Window, text : LibC::Char*) : Void
 
@@ -148,6 +173,14 @@ module Crune
       GlfwWindow.dispatch_scroll(native, x_offset, y_offset)
     end
 
+    CLOSE_CALLBACK = ->(native : LibGLFW::Window) do
+      GlfwWindow.dispatch_close(native)
+    end
+
+    DROP_CALLBACK = ->(native : LibGLFW::Window, count : Int32, paths : UInt8**) do
+      GlfwWindow.dispatch_drop(native, count, paths)
+    end
+
     @@window_count = 0
     @@registry = {} of UInt64 => GlfwWindow
 
@@ -165,6 +198,10 @@ module Crune
     property on_char : Proc(String, Nil)?
     property on_scroll : Proc(Float64, Float64, Nil)?
     property on_resize : Proc(Int32, Int32, Nil)?
+    property on_close : Proc(Nil)?
+    property on_drop : Proc(Array(String), Nil)?
+
+    @cursors : Hash(Cursor, LibGLFW::Cursor)
 
     def initialize(@title : String, width : Int32, height : Int32, resizable : Bool = true)
       raise ArgumentError.new("window width and height must be positive") if width < 1 || height < 1
@@ -183,6 +220,10 @@ module Crune
       @on_char = nil
       @on_scroll = nil
       @on_resize = nil
+      @on_close = nil
+      @on_drop = nil
+      @cursors = Hash(Cursor, LibGLFW::Cursor).new
+      @current_cursor = Cursor::Default
 
       self.class.acquire_initialization
       LibGLFW.window_hint(LibGLFW::CLIENT_API, LibGLFW::NO_API)
@@ -202,6 +243,8 @@ module Crune
       LibGLFW.set_key_callback(@handle, KEY_CALLBACK)
       LibGLFW.set_char_callback(@handle, CHAR_CALLBACK)
       LibGLFW.set_scroll_callback(@handle, SCROLL_CALLBACK)
+      LibGLFW.set_window_close_callback(@handle, CLOSE_CALLBACK)
+      LibGLFW.set_drop_callback(@handle, DROP_CALLBACK)
       LibGLFW.set_window_size_limits(@handle, 1, 1, Int32::MAX, Int32::MAX)
 
       refresh_sizes
@@ -248,6 +291,43 @@ module Crune
       text
     end
 
+    # Apply an RGBA pixel buffer as the window/taskbar icon.
+    def window_icon=(pixels : Pixels) : Pixels
+      return pixels if @handle.null?
+      image = LibGLFW::Image.new(
+        width: pixels.width,
+        height: pixels.height,
+        pixels: pixels.data.to_unsafe,
+      )
+      LibGLFW.set_window_icon(@handle, 1, pointerof(image))
+      pixels
+    end
+
+    # Set the standard cursor. Symbols such as `:pointer` and `:text` work too.
+    def cursor=(value : Cursor | Symbol | String) : Cursor
+      parsed = Cursor.parse(value)
+      return parsed if @handle.null?
+      return parsed if parsed == @current_cursor
+
+      native = @cursors[parsed] ||= LibGLFW.create_standard_cursor(glfw_shape(parsed))
+      LibGLFW.set_cursor(@handle, native)
+      @current_cursor = parsed
+      parsed
+    end
+
+    private def glfw_shape(cursor : Cursor) : Int32
+      case cursor
+      when .default?           then LibGLFW::CURSOR_ARROW
+      when .pointer?           then LibGLFW::CURSOR_HAND
+      when .text?              then LibGLFW::CURSOR_IBEAM
+      when .crosshair?         then LibGLFW::CURSOR_CROSSHAIR
+      when .resize_horizontal? then LibGLFW::CURSOR_HRESIZE
+      when .resize_vertical?   then LibGLFW::CURSOR_VRESIZE
+      when .not_allowed?       then LibGLFW::CURSOR_NOT_ALLOWED
+      else                          LibGLFW::CURSOR_ARROW
+      end
+    end
+
     def refresh_sizes : Nil
       width = 0
       height = 0
@@ -286,6 +366,8 @@ module Crune
 
       unless @handle.null?
         @@registry.delete(@handle.address)
+        @cursors.each_value { |cursor| LibGLFW.destroy_cursor(cursor) }
+        @cursors.clear
         LibGLFW.destroy_window(@handle)
         @handle = Pointer(Void).null
       end
@@ -395,6 +477,18 @@ module Crune
       end
     end
 
+    def self.dispatch_close(native : LibGLFW::Window) : Nil
+      if window = @@registry[native.address]?
+        window.handle_close
+      end
+    end
+
+    def self.dispatch_drop(native : LibGLFW::Window, count : Int32, paths : UInt8**) : Nil
+      if window = @@registry[native.address]?
+        window.handle_drop(count, paths)
+      end
+    end
+
     def self.dispatch_framebuffer_size(native : LibGLFW::Window, width : Int32, height : Int32) : Nil
       if window = @@registry[native.address]?
         window.handle_framebuffer_size(width, height)
@@ -427,6 +521,19 @@ module Crune
 
     def handle_scroll(x_offset : Float64, y_offset : Float64) : Nil
       @on_scroll.try &.call(x_offset, y_offset)
+    end
+
+    def handle_close : Nil
+      @on_close.try &.call
+    end
+
+    def handle_drop(count : Int32, paths : UInt8**) : Nil
+      files = [] of String
+      count.times do |index|
+        pointer = paths[index]
+        files << String.new(pointer) unless pointer.null?
+      end
+      @on_drop.try &.call(files)
     end
 
     def handle_framebuffer_size(width : Int32, height : Int32) : Nil

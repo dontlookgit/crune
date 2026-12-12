@@ -78,6 +78,7 @@ module Crune
       '|'  => ["00100", "00100", "00100", "00100", "00100", "00100", "00100"],
       '}'  => ["01000", "00100", "00100", "00010", "00100", "00100", "01000"],
       '~'  => ["00000", "00000", "01001", "10110", "00000", "00000", "00000"],
+      '•'  => ["00000", "00000", "01110", "11111", "11111", "01110", "00000"],
     }
 
     # Glyphs are uppercase by design; lowercase is folded for this MVP font.
@@ -101,22 +102,22 @@ module Crune
       result
     end
 
-    def self.line_width(line : String, scale : Int32 = 2) : Float64
-      width_in_glyphs = 0
-      line.each_char { width_in_glyphs += 1 }
-      return 0.0 if width_in_glyphs == 0
+    def self.line_width(line : String, scale : Int32 = 2, letter_spacing : Float64 = 0.0) : Float64
+      count = line.chars.size
+      return 0.0 if count == 0
 
-      (width_in_glyphs * (GLYPH_WIDTH + GLYPH_GAP) - GLYPH_GAP).to_f64 * scale
+      base = (count * (GLYPH_WIDTH + GLYPH_GAP) - GLYPH_GAP).to_f64 * scale
+      base + (count - 1).to_f64 * letter_spacing
     end
 
     def self.line_count(text : String) : Int32
       lines(text).size
     end
 
-    def self.width(text : String, scale : Int32 = 2) : Float64
+    def self.width(text : String, scale : Int32 = 2, letter_spacing : Float64 = 0.0) : Float64
       max_width = 0.0
       lines(text).each do |line|
-        width = line_width(line, scale)
+        width = line_width(line, scale, letter_spacing)
         max_width = width if width > max_width
       end
       max_width

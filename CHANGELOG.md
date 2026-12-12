@@ -1,11 +1,63 @@
 # Changelog
 
-## [Unreleased]
+## [1.2.0] - 2026-12-12
+
+Images, custom drawing, richer text and list behavior, overlays, and desktop
+integration.
+
+### Added
+
+- `Pixels`, an immutable RGBA8 buffer with PNG decode/encode, best-effort SVG
+  rasterization through `rsvg-convert`/Inkscape/ImageMagick, scaling, bilinear
+  sampling, and fit calculations.
+- `Image` with `:fill`, `:contain`, `:cover`, and `:none` fits, opacity,
+  rounded clipping, intrinsic sizing, and disabled dimming. The wgpu renderer
+  gained a textured-image pipeline and the software renderer a matching blit.
+- `Canvas`, `Shape`, and `Node#on_paint`: logical-coordinate rectangle, circle,
+  line, polygon, and image drawing rasterized through the shared quad list.
+- Typography: `text_align`, `letter_spacing`, `font_weight` variant
+  resolution, `max_lines`, and `ellipsis`, applied to both FreeType and the
+  bitmap fallback.
+- Text editing: multiline `TextInput`, `TextArea`, secure/password masking,
+  keyboard and pointer-drag selection, copy/cut/select-all, undo/redo, and IME
+  preedit/commit events. Secure values are redacted from public tree snapshots
+  and only copy when explicitly selected.
+- Public clipboard access through `App#clipboard` and `App#clipboard=`.
+- `ScrollView#stick_bottom`, edge fades, `scroll_to_bottom`, and `VirtualList`
+  with visible-row materialization, recycling, sticky bottom, and edge fades.
+- `z_index` paint/hit ordering, `Node#visible`, `Overlay`, anchored `Popup`,
+  `Menu`/`MenuItem`, and `Modal` with backdrop dismissal and `on_close`.
+- `Cursor` style values with role-derived defaults, standard GLFW cursors, and
+  window-icon support.
+- Window close and file-drop callbacks (`App#on_close`, `App#on_drop`,
+  `GlfwWindow#on_close`, `#on_drop`) and queued `Drop` events.
+- `Crune::Desktop` native file dialogs, system dark-mode query, and
+  `system_theme`; `Crune::SingleInstance`; best-effort `Crune::Tray`.
+- DSL helpers for `text_area`, `image`, `canvas`, `shape`, `virtual_list`,
+  `overlay`, `popup`, `menu`, and `modal`.
+- Specs for drawing/rendering, typography, text editing, overlays, virtual
+  lists, desktop helpers, and the new DSL widgets.
 
 ### Changed
 
+- `QuadBuilder.build` now returns a `PaintOp` list (`Quad | ImagePaint`) and
+  `App#layout!` runs a second `late_post_layout` pass before clips are computed.
+- Performance: opaque software fills use bulk row writes, natural-size images
+  use a nearest fast path, cached `VirtualList` rows are re-laid out only when
+  created or resized, and empty decoration/paint/overlay hooks skip allocations.
+- `StyleSnapshot` includes the new text, z-order, and cursor fields only when
+  they differ from their defaults.
+- `NodeSnapshot#value` is redacted for secure inputs.
 - Reorganized the README and moved generated example media into
   `examples/showcase/`.
+- The release target and `AGENTS.md` guidance are now v1.2.
+
+### Compatibility
+
+- Existing widget, layout, renderer, event, and JSON APIs remain source
+  compatible. The main additive behavior changes are that hidden nodes are
+  skipped and higher `z_index` siblings paint and hit-test last.
+- With no registered font, text metrics and bitmap rendering are unchanged.
 
 ## [1.1.0] - 2026-12-11
 

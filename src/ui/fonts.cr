@@ -34,7 +34,15 @@ module Crune
       @@default_name
     end
 
-    def self.resolve(family : String) : Font?
+    def self.resolve(family : String, weight : Int32? = nil) : Font?
+      if preferred = weight
+        ["#{family}:#{preferred}", "#{family}-#{preferred}", "#{family} #{preferred}"].each do |name|
+          if font = @@fonts[name]?
+            return font
+          end
+        end
+      end
+
       if font = @@fonts[family]?
         return font
       end

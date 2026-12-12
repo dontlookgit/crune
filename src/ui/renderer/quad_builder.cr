@@ -1,4 +1,5 @@
 require "../node"
+require "../paint"
 require "../bitmap_font"
 require "../text_painter"
 
@@ -13,14 +14,15 @@ module Crune
     # Alpha multiplier applied to disabled nodes and their descendants.
     DISABLED_ALPHA = 0.45
 
-    def self.build(root : Node, scale : Float64 = 1.0) : Array(Quad)
+    def self.build(root : Node, scale : Float64 = 1.0) : Array(PaintOp)
       factor = scale > 0.0 ? scale : 1.0
-      quads = [] of Quad
+      quads = [] of PaintOp
       append_node(root, quads, factor, false)
       quads
     end
 
-    private def self.append_node(node : Node, quads : Array(Quad), scale : Float64, dimmed : Bool) : Nil
+    private def self.append_node(node : Node, quads : Array(PaintOp), scale : Float64, dimmed : Bool) : Nil
+      return unless node.visible
       clip = node.clip.try { |rect| scale_rect(rect, scale) }
       return if clip.try(&.empty?)
 
@@ -29,21 +31,48 @@ module Crune
       frame = scale_rect(node.frame, scale)
       append_background(node, frame, clip, quads, scale)
       append_border(node, frame, clip, quads, scale)
-      node.decorations(frame, scale).each { |quad| quads << quad.with(clip: clip) }
+      if node.has_decorations?
+        node.decorations(frame, scale).each { |quad| quads << quad.with(clip: clip) }
+      end
+      if node.has_paint_ops?
+        node.paint_ops(frame, scale, clip).each { |op| quads << op }
+      end
       append_focus_ring(node, frame, clip, quads, scale)
       append_label(node, frame, quads, clip, scale)
 
       if dimmed
         (start...quads.size).each do |index|
-          quad = quads[index]
-          quads[index] = quad.with(color: quad.color.fade(DISABLED_ALPHA))
+          quads[index] = dim_op(quads[index], DISABLED_ALPHA)
         end
       end
 
-      node.children.each { |child| append_node(child, quads, scale, dimmed) }
+      node.paint_children.each { |child| append_node(child, quads, scale, dimmed) }
+
+      if node.has_overlays?
+        overlay_start = quads.size
+        node.overlays(frame, scale, clip).each do |quad|
+          quads << quad.with(clip: quad.clip || clip)
+        end
+        if dimmed
+          (overlay_start...quads.size).each do |index|
+            quads[index] = dim_op(quads[index], DISABLED_ALPHA)
+          end
+        end
+      end
     end
 
-    private def self.append_background(node : Node, frame : Rect, clip : Rect?, quads : Array(Quad), scale : Float64) : Nil
+    private def self.dim_op(op : PaintOp, factor : Float64) : PaintOp
+      case op
+      when Quad
+        op.with(color: op.color.fade(factor))
+      when ImagePaint
+        op.with_opacity(op.opacity * factor)
+      else
+        op
+      end
+    end
+
+    private def self.append_background(node : Node, frame : Rect, clip : Rect?, quads : Array(PaintOp), scale : Float64) : Nil
       base = node.style.background
       return unless base
 
@@ -59,7 +88,7 @@ module Crune
       quads << Quad.new(frame, color, clip, node.style.radius * scale)
     end
 
-    private def self.append_border(node : Node, frame : Rect, clip : Rect?, quads : Array(Quad), scale : Float64) : Nil
+    private def self.append_border(node : Node, frame : Rect, clip : Rect?, quads : Array(PaintOp), scale : Float64) : Nil
       thickness = node.style.border_width * scale
       return if thickness <= 0.0
 
@@ -73,7 +102,7 @@ module Crune
       end
     end
 
-    private def self.append_focus_ring(node : Node, frame : Rect, clip : Rect?, quads : Array(Quad), scale : Float64) : Nil
+    private def self.append_focus_ring(node : Node, frame : Rect, clip : Rect?, quads : Array(PaintOp), scale : Float64) : Nil
       return unless node.state.focused && node.role.in?("button", "checkbox", "switch")
 
       outline = node.style.border_color || node.style.foreground.with_alpha(190)
@@ -93,7 +122,7 @@ module Crune
       end
     end
 
-    private def self.append_label(node : Node, frame : Rect, quads : Array(Quad), clip : Rect?, scale : Float64) : Nil
+    private def self.append_label(node : Node, frame : Rect, quads : Array(PaintOp), clip : Rect?, scale : Float64) : Nil
       return unless node.draws_label?
 
       text = node.text_for_render
@@ -120,31 +149,44 @@ module Crune
       node : Node,
       text : String,
       color : Color,
-      quads : Array(Quad),
+      quads : Array(PaintOp),
       clip : Rect?,
       render_scale : Float64,
     ) : Nil
       font_scale = node.style.font_scale
       frame = scale_rect(node.frame, render_scale)
       lines = BitmapFont.lines(text)
-      text_width = BitmapFont.width(text, font_scale) * render_scale
+      spacing = node.style.letter_spacing
+      text_width = BitmapFont.width(text, font_scale, spacing) * render_scale
       text_height = BitmapFont.height(text, font_scale) * render_scale
 
       if node.role == "button"
         start_x = frame.x + (frame.width - text_width) / 2.0
         start_y = frame.y + (frame.height - text_height) / 2.0
         lines.each_with_index do |line, index|
-          line_width = BitmapFont.line_width(line, font_scale) * render_scale
+          line_width = BitmapFont.line_width(line, font_scale, spacing) * render_scale
           x = start_x + (text_width - line_width) / 2.0
           y = start_y + index * BitmapFont.line_advance(font_scale) * render_scale
-          append_text_line(line, x, y, font_scale, render_scale, color, clip, quads)
+          append_text_line(line, x, y, font_scale, render_scale, spacing * render_scale, color, clip, quads)
         end
       else
-        x = frame.x + (node.style.content_inset + node.label_offset_x) * render_scale
+        inset = (node.style.content_inset + node.label_offset_x) * render_scale
+        x = frame.x + inset
+        content_width = Math.max(0.0, frame.width - inset - node.style.content_inset * render_scale)
         y = frame.y + node.style.content_inset * render_scale
         lines.each_with_index do |line, index|
+          line_width = BitmapFont.line_width(line, font_scale, spacing) * render_scale
+          line_x =
+            case node.style.text_align
+            when .center?
+              x + (content_width - line_width) / 2.0
+            when .end?
+              x + content_width - line_width
+            else
+              x
+            end
           line_y = y + index * BitmapFont.line_advance(font_scale) * render_scale
-          append_text_line(line, x, line_y, font_scale, render_scale, color, clip, quads)
+          append_text_line(line, line_x, line_y, font_scale, render_scale, spacing * render_scale, color, clip, quads)
         end
       end
     end
@@ -155,13 +197,14 @@ module Crune
       y : Float64,
       font_scale : Int32,
       render_scale : Float64,
+      letter_spacing : Float64,
       color : Color,
       clip : Rect?,
-      quads : Array(Quad),
+      quads : Array(PaintOp),
     ) : Nil
       cursor_x = x.round.to_i
       top = y.round.to_i
-      advance = (BitmapFont::GLYPH_WIDTH + BitmapFont::GLYPH_GAP) * font_scale * render_scale
+      advance = (BitmapFont::GLYPH_WIDTH + BitmapFont::GLYPH_GAP) * font_scale * render_scale + letter_spacing
       block = font_scale * render_scale
 
       line.each_char do |char|
@@ -186,7 +229,7 @@ module Crune
       end
     end
 
-    private def self.append_outline(rect : Rect, thickness : Float64, color : Color, clip : Rect?, quads : Array(Quad)) : Nil
+    private def self.append_outline(rect : Rect, thickness : Float64, color : Color, clip : Rect?, quads : Array(PaintOp)) : Nil
       return if rect.empty? || thickness <= 0.0
 
       max_thickness = Math.min(rect.width, rect.height) / 2.0

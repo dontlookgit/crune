@@ -89,6 +89,68 @@ module Crune
       }
       WGSL
 
+    # Textured image pipeline. `shape.x` is a corner radius and `shape.y` an
+    # opacity multiplier; the same rounded-box SDF as the quad shader masks the
+    # sample.
+    IMAGE_WGSL = <<-WGSL
+      struct Uniforms {
+        viewport: vec2<f32>,
+        padding: vec2<f32>,
+      };
+
+      @group(0) @binding(0) var<uniform> uniforms: Uniforms;
+      @group(0) @binding(1) var image_tex: texture_2d<f32>;
+      @group(0) @binding(2) var image_sampler: sampler;
+
+      struct VertexInput {
+        @location(0) position: vec2<f32>,
+        @location(1) uv: vec2<f32>,
+        @location(2) rect: vec4<f32>,
+        @location(3) shape: vec2<f32>,
+      };
+
+      struct VertexOutput {
+        @builtin(position) position: vec4<f32>,
+        @location(0) uv: vec2<f32>,
+        @location(1) rect: vec4<f32>,
+        @location(2) shape: vec2<f32>,
+      };
+
+      @vertex
+      fn vs_image(input: VertexInput) -> VertexOutput {
+        let width = max(uniforms.viewport.x, 1.0);
+        let height = max(uniforms.viewport.y, 1.0);
+        let ndc = vec2<f32>(
+          input.position.x / width * 2.0 - 1.0,
+          1.0 - input.position.y / height * 2.0
+        );
+        var output: VertexOutput;
+        output.position = vec4<f32>(ndc, 0.0, 1.0);
+        output.uv = input.uv;
+        output.rect = input.rect;
+        output.shape = input.shape;
+        return output;
+      }
+
+      @fragment
+      fn fs_image(input: VertexOutput) -> @location(0) vec4<f32> {
+        var color = textureSample(image_tex, image_sampler, input.uv);
+        color.a = color.a * input.shape.y;
+        if (input.shape.x > 0.0) {
+          let half_size = input.rect.zw * 0.5;
+          let center = input.rect.xy + half_size;
+          let radius = clamp(input.shape.x, 0.0, min(half_size.x, half_size.y));
+          let q = abs(input.position.xy - center) - (half_size - vec2<f32>(radius, radius));
+          let distance = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - radius;
+          color.a = color.a * clamp(0.5 - distance, 0.0, 1.0);
+        }
+        if (color.a <= 0.0) {
+          discard;
+        }
+        return color;
+      }
+      WGSL
+
     # Interleaved position.xy + color.rgba + quad rect.xywh + shape
     # (radius, stroke) vertex. All fields are Float32 so the Crystal struct can
     # be uploaded directly.
@@ -107,6 +169,26 @@ module Crune
       getter stroke : Float32
 
       def initialize(@x, @y, @r, @g, @b, @a, @rect_x, @rect_y, @rect_w, @rect_h, @radius, @stroke)
+      end
+    end
+
+    IMAGE_VERTEX_BYTES = 10 * sizeof(Float32)
+
+    # Interleaved position.xy + uv.xy + destination rect.xywh + shape
+    # (radius, opacity) for texture draws.
+    struct ImageVertex
+      getter x : Float32
+      getter y : Float32
+      getter u : Float32
+      getter v : Float32
+      getter rect_x : Float32
+      getter rect_y : Float32
+      getter rect_w : Float32
+      getter rect_h : Float32
+      getter radius : Float32
+      getter opacity : Float32
+
+      def initialize(@x, @y, @u, @v, @rect_x, @rect_y, @rect_w, @rect_h, @radius, @opacity)
       end
     end
 
@@ -130,10 +212,16 @@ module Crune
     @shader : WGPU::ShaderModule?
     @pipeline : WGPU::RenderPipeline?
     @bind_group_layout : WGPU::BindGroupLayout?
+    @image_shader : WGPU::ShaderModule?
+    @image_pipeline : WGPU::RenderPipeline?
+    @image_bind_group_layout : WGPU::BindGroupLayout?
     @surface : WGPU::Surface?
     @surface_format : LibWGPU::TextureFormat?
     @surface_pipeline : WGPU::RenderPipeline?
     @surface_bind_group_layout : WGPU::BindGroupLayout?
+    @surface_image_pipeline : WGPU::RenderPipeline?
+    @surface_image_bind_group_layout : WGPU::BindGroupLayout?
+    @sampler : WGPU::Sampler?
     @target_texture : WGPU::Texture?
     @target_view : WGPU::TextureView?
     @target_width : Int32 = 0
@@ -158,10 +246,9 @@ module Crune
         raise ArgumentError.new("viewport must be at least 1x1, got #{width}x#{height}")
       end
 
-      device, pipeline, bind_group_layout = ensure_offscreen_gpu
+      device, pipeline, bind_group_layout, image_pipeline, image_bind_group_layout = ensure_offscreen_gpu
       target_texture, target_view = ensure_target(device, width, height)
-      vertices, ranges = build_batch(QuadBuilder.build(root, factor), linearize: false)
-      submit_quad_pass(device, target_view, pipeline, bind_group_layout, width, height, vertices, ranges, linearize: false)
+      submit_paint_pass(device, target_view, pipeline, bind_group_layout, image_pipeline, image_bind_group_layout, width, height, QuadBuilder.build(root, factor), linearize: false)
 
       staging = device.create_buffer(
         aligned_bytes_per_row(width) * height,
@@ -216,11 +303,13 @@ module Crune
         surface.configure(device, format, width, height)
         @pixel_scale = window.content_scale > 0.0 ? window.content_scale : 1.0
 
-        pipeline, bind_group_layout = build_pipeline(device, format)
+        pipeline, bind_group_layout, image_pipeline, image_bind_group_layout = build_pipeline(device, format)
         @surface = surface
         @surface_format = format
         @surface_pipeline = pipeline
         @surface_bind_group_layout = bind_group_layout
+        @surface_image_pipeline = image_pipeline
+        @surface_image_bind_group_layout = image_bind_group_layout
         @surface_width = width
         @surface_height = height
         @surface_attached = true
@@ -249,6 +338,8 @@ module Crune
       surface = @surface || raise "GPU surface is not attached"
       pipeline = @surface_pipeline || raise "GPU surface pipeline is not initialized"
       bind_group_layout = @surface_bind_group_layout.not_nil!
+      image_pipeline = @surface_image_pipeline || raise "GPU surface image pipeline is not initialized"
+      image_bind_group_layout = @surface_image_bind_group_layout.not_nil!
       device = @device.not_nil!
       factor = @pixel_scale > 0.0 ? @pixel_scale : 1.0
       logical_width = viewport.width
@@ -263,11 +354,11 @@ module Crune
       texture = acquire_surface_texture
       return false unless texture
 
-      vertices, ranges = build_batch(QuadBuilder.build(root, factor), linearize: surface_srgb?)
+      ops = QuadBuilder.build(root, factor)
       texture.use do |surface_texture|
         view = surface_texture.create_view
         begin
-          submit_quad_pass(device, view, pipeline, bind_group_layout, width, height, vertices, ranges, linearize: surface_srgb?)
+          submit_paint_pass(device, view, pipeline, bind_group_layout, image_pipeline, image_bind_group_layout, width, height, ops, linearize: surface_srgb?)
           surface.present
           @surface_frames_presented += 1
           true
@@ -283,12 +374,16 @@ module Crune
       @surface.try &.unconfigure
       @surface_pipeline.try &.release
       @surface_bind_group_layout.try &.release
+      @surface_image_pipeline.try &.release
+      @surface_image_bind_group_layout.try &.release
       @surface.try &.release
 
       @surface = nil
       @surface_format = nil
       @surface_pipeline = nil
       @surface_bind_group_layout = nil
+      @surface_image_pipeline = nil
+      @surface_image_bind_group_layout = nil
       @surface_attached = false
       @surface_width = 0
       @surface_height = 0
@@ -302,7 +397,11 @@ module Crune
       @target_texture.try &.release
       @pipeline.try &.release
       @bind_group_layout.try &.release
+      @image_pipeline.try &.release
+      @image_bind_group_layout.try &.release
+      @sampler.try &.release
       @shader.try &.release
+      @image_shader.try &.release
       @device.try &.release
       @adapter.try &.release
       @instance.try &.release
@@ -311,7 +410,11 @@ module Crune
       @target_texture = nil
       @pipeline = nil
       @bind_group_layout = nil
+      @image_pipeline = nil
+      @image_bind_group_layout = nil
+      @sampler = nil
       @shader = nil
+      @image_shader = nil
       @device = nil
       @adapter = nil
       @instance = nil
@@ -325,14 +428,16 @@ module Crune
       @instance ||= WGPU::Instance.new
     end
 
-    private def ensure_offscreen_gpu : {WGPU::Device, WGPU::RenderPipeline, WGPU::BindGroupLayout}
+    private def ensure_offscreen_gpu : {WGPU::Device, WGPU::RenderPipeline, WGPU::BindGroupLayout, WGPU::RenderPipeline, WGPU::BindGroupLayout}
       device = ensure_device
       unless pipeline = @pipeline
-        pipeline, bind_group_layout = build_pipeline(device, FORMAT)
+        pipeline, bind_group_layout, image_pipeline, image_bind_group_layout = build_pipeline(device, FORMAT)
         @pipeline = pipeline
         @bind_group_layout = bind_group_layout
+        @image_pipeline = image_pipeline
+        @image_bind_group_layout = image_bind_group_layout
       end
-      {device, pipeline, @bind_group_layout.not_nil!}
+      {device, pipeline, @bind_group_layout.not_nil!, @image_pipeline.not_nil!, @image_bind_group_layout.not_nil!}
     end
 
     private def ensure_device : WGPU::Device
@@ -352,8 +457,11 @@ module Crune
       @shader ||= device.create_shader_module(WGSL, "crune quads")
     end
 
-    private def build_pipeline(device : WGPU::Device, format : LibWGPU::TextureFormat) : {WGPU::RenderPipeline, WGPU::BindGroupLayout}
-      shader = ensure_shader(device)
+    private def ensure_image_shader(device : WGPU::Device) : WGPU::ShaderModule
+      @image_shader ||= device.create_shader_module(IMAGE_WGSL, "crune images")
+    end
+
+    private def blend_state : LibWGPU::BlendState
       blend_component = LibWGPU::BlendComponent.new(
         operation: LibWGPU::BlendOperation::Add,
         src_factor: LibWGPU::BlendFactor::SrcAlpha,
@@ -364,7 +472,15 @@ module Crune
         src_factor: LibWGPU::BlendFactor::One,
         dst_factor: LibWGPU::BlendFactor::OneMinusSrcAlpha,
       )
-      blend = LibWGPU::BlendState.new(color: blend_component, alpha: alpha_component)
+      LibWGPU::BlendState.new(color: blend_component, alpha: alpha_component)
+    end
+
+    private def build_pipeline(
+      device : WGPU::Device,
+      format : LibWGPU::TextureFormat,
+    ) : {WGPU::RenderPipeline, WGPU::BindGroupLayout, WGPU::RenderPipeline, WGPU::BindGroupLayout}
+      shader = ensure_shader(device)
+      blend = blend_state
       vertex_layout = WGPU::VertexBufferLayout.new(
         array_stride: VERTEX_BYTES.to_u64,
         attributes: [
@@ -400,8 +516,45 @@ module Crune
         label: "crune batched quads",
       )
       bind_group_layout = pipeline.bind_group_layout(0)
+
+      image_shader = ensure_image_shader(device)
+      image_vertex_layout = WGPU::VertexBufferLayout.new(
+        array_stride: IMAGE_VERTEX_BYTES.to_u64,
+        attributes: [
+          WGPU::VertexAttribute.new(
+            format: LibWGPU::VertexFormat::Float32x2,
+            offset: 0_u64,
+            shader_location: 0_u32,
+          ),
+          WGPU::VertexAttribute.new(
+            format: LibWGPU::VertexFormat::Float32x2,
+            offset: (2 * sizeof(Float32)).to_u64,
+            shader_location: 1_u32,
+          ),
+          WGPU::VertexAttribute.new(
+            format: LibWGPU::VertexFormat::Float32x4,
+            offset: (4 * sizeof(Float32)).to_u64,
+            shader_location: 2_u32,
+          ),
+          WGPU::VertexAttribute.new(
+            format: LibWGPU::VertexFormat::Float32x2,
+            offset: (8 * sizeof(Float32)).to_u64,
+            shader_location: 3_u32,
+          ),
+        ],
+      )
+      image_pipeline = device.create_render_pipeline(
+        WGPU::VertexState.new(image_shader, "vs_image", [image_vertex_layout]),
+        WGPU::FragmentState.new(
+          image_shader,
+          [WGPU::ColorTargetState.new(format, blend: blend)],
+          "fs_image",
+        ),
+        label: "crune textured images",
+      )
+      image_bind_group_layout = image_pipeline.bind_group_layout(0)
       @initialized = true
-      {pipeline, bind_group_layout}
+      {pipeline, bind_group_layout, image_pipeline, image_bind_group_layout}
     end
 
     private def ensure_target(device : WGPU::Device, width : Int32, height : Int32) : {WGPU::Texture, WGPU::TextureView}
@@ -443,65 +596,230 @@ module Crune
       @surface.not_nil!.current_texture
     end
 
-    private def submit_quad_pass(
+    private def submit_paint_pass(
       device : WGPU::Device,
       view : WGPU::TextureView,
-      pipeline : WGPU::RenderPipeline,
-      bind_group_layout : WGPU::BindGroupLayout,
+      quad_pipeline : WGPU::RenderPipeline,
+      quad_layout : WGPU::BindGroupLayout,
+      image_pipeline : WGPU::RenderPipeline,
+      image_layout : WGPU::BindGroupLayout,
       width : Int32,
       height : Int32,
-      vertices : Array(GpuVertex),
-      ranges : Array(DrawRange),
+      ops : Array(PaintOp),
       linearize : Bool,
     ) : Nil
       uniform_buffer = device.create_buffer_with_data(
         Slice[width.to_f32, height.to_f32, 0.0_f32, 0.0_f32],
         LibWGPU::BufferUsage::Uniform,
       )
+      sampler = @sampler ||= device.create_sampler(
+        mag_filter: LibWGPU::FilterMode::Linear,
+        min_filter: LibWGPU::FilterMode::Linear,
+        label: "crune image sampler",
+      )
+
+      buffers = [] of WGPU::Buffer
+      textures = [] of WGPU::Texture
+      views = [] of WGPU::TextureView
+      bind_groups = [] of WGPU::BindGroup
 
       begin
-        bind_group = device.create_bind_group(bind_group_layout, {0 => uniform_buffer})
-        begin
-          vertex_buffer =
-            unless vertices.empty?
-              device.create_buffer_with_data(
-                Slice(GpuVertex).new(vertices.to_unsafe, vertices.size),
-                LibWGPU::BufferUsage::Vertex,
-              )
-            end
+        quad_bind_group = device.create_bind_group(quad_layout, {0 => uniform_buffer})
+        bind_groups << quad_bind_group
+        encoder = device.create_command_encoder
+        first_pass = true
+        index = 0
 
-          begin
-            encoder = device.create_command_encoder
-            encoder.begin_render_pass([WGPU::ColorAttachment.new(view, clear_value: clear_color(linearize))]) do |pass|
-              if buffer = vertex_buffer
-                pass.set_pipeline(pipeline)
-                pass.set_bind_group(0, bind_group)
-                pass.set_vertex_buffer(0, buffer)
-                full_scissor_set = false
-                ranges.each do |range|
-                  if clip = range.clip
-                    scissor = scissor_bounds(clip, width, height)
-                    next unless scissor
-                    pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3])
-                    full_scissor_set = false
-                  elsif !full_scissor_set
-                    pass.set_scissor_rect(0, 0, width, height)
-                    full_scissor_set = true
-                  end
-                  pass.draw(range.vertex_count, first_vertex: range.first_vertex)
-                end
-              end
+        while index < ops.size
+          op = ops[index]
+          if op.is_a?(Quad)
+            quads = [] of Quad
+            while index < ops.size
+              candidate = ops[index]
+              break unless candidate.is_a?(Quad)
+              quads << candidate
+              index += 1
             end
-            device.queue.submit(encoder.finish)
-          ensure
-            vertex_buffer.try &.release
+            vertices, ranges = build_batch(quads, linearize)
+            next if vertices.empty?
+
+            buffer = device.create_buffer_with_data(
+              Slice(GpuVertex).new(vertices.to_unsafe, vertices.size),
+              LibWGPU::BufferUsage::Vertex,
+              label: "crune quad vertices",
+            )
+            buffers << buffer
+            run_quad_pass(encoder, view, width, height, linearize, first_pass, quad_pipeline, quad_bind_group, buffer, ranges)
+            first_pass = false
+          else
+            image = op.as(ImagePaint)
+            index += 1
+            texture, image_view = create_image_texture(device, image, linearize)
+            textures << texture
+            views << image_view
+            image_bind_group = device.create_bind_group(
+              image_layout,
+              {0 => uniform_buffer, 1 => image_view, 2 => sampler},
+            )
+            bind_groups << image_bind_group
+            vertices = image_vertices(image)
+            buffer = device.create_buffer_with_data(
+              Slice(ImageVertex).new(vertices.to_unsafe, vertices.size),
+              LibWGPU::BufferUsage::Vertex,
+              label: "crune image vertices",
+            )
+            buffers << buffer
+            run_image_pass(encoder, view, width, height, linearize, first_pass, image_pipeline, image_bind_group, buffer, image.clip)
+            first_pass = false
           end
-        ensure
-          bind_group.release
         end
+
+        if first_pass
+          # Always clear at least once so stale frames never leak through.
+          run_quad_pass(encoder, view, width, height, linearize, true, quad_pipeline, quad_bind_group, nil, [] of DrawRange)
+        end
+
+        device.queue.submit(encoder.finish)
       ensure
+        bind_groups.each &.release
+        views.each &.release
+        textures.each &.release
+        buffers.each &.release
         uniform_buffer.release
       end
+    end
+
+    private def run_quad_pass(
+      encoder : WGPU::CommandEncoder,
+      view : WGPU::TextureView,
+      width : Int32,
+      height : Int32,
+      linearize : Bool,
+      clear : Bool,
+      pipeline : WGPU::RenderPipeline,
+      bind_group : WGPU::BindGroup,
+      buffer : WGPU::Buffer?,
+      ranges : Array(DrawRange),
+    ) : Nil
+      attachment = WGPU::ColorAttachment.new(
+        view,
+        clear_value: clear_color(linearize),
+        load_op: clear ? LibWGPU::LoadOp::Clear : LibWGPU::LoadOp::Load,
+      )
+      encoder.begin_render_pass([attachment]) do |pass|
+        if vertex_buffer = buffer
+          pass.set_pipeline(pipeline)
+          pass.set_bind_group(0, bind_group)
+          pass.set_vertex_buffer(0, vertex_buffer)
+          full_scissor_set = false
+          ranges.each do |range|
+            if clip = range.clip
+              scissor = scissor_bounds(clip, width, height)
+              next unless scissor
+              pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3])
+              full_scissor_set = false
+            elsif !full_scissor_set
+              pass.set_scissor_rect(0, 0, width, height)
+              full_scissor_set = true
+            end
+            pass.draw(range.vertex_count, first_vertex: range.first_vertex)
+          end
+        end
+      end
+    end
+
+    private def run_image_pass(
+      encoder : WGPU::CommandEncoder,
+      view : WGPU::TextureView,
+      width : Int32,
+      height : Int32,
+      linearize : Bool,
+      clear : Bool,
+      pipeline : WGPU::RenderPipeline,
+      bind_group : WGPU::BindGroup,
+      buffer : WGPU::Buffer,
+      clip : Rect?,
+    ) : Nil
+      attachment = WGPU::ColorAttachment.new(
+        view,
+        clear_value: clear_color(linearize),
+        load_op: clear ? LibWGPU::LoadOp::Clear : LibWGPU::LoadOp::Load,
+      )
+      encoder.begin_render_pass([attachment]) do |pass|
+        pass.set_pipeline(pipeline)
+        pass.set_bind_group(0, bind_group)
+        pass.set_vertex_buffer(0, buffer)
+        if clip
+          if scissor = scissor_bounds(clip, width, height)
+            pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3])
+            pass.draw(6)
+          end
+        else
+          pass.set_scissor_rect(0, 0, width, height)
+          pass.draw(6)
+        end
+      end
+    end
+
+    private def create_image_texture(
+      device : WGPU::Device,
+      image : ImagePaint,
+      linearize : Bool,
+    ) : {WGPU::Texture, WGPU::TextureView}
+      pixels = image.pixels
+      data = linearize ? linearized_rgba(pixels.data) : pixels.data
+      texture = device.create_texture(
+        pixels.width,
+        pixels.height,
+        format: LibWGPU::TextureFormat::RGBA8Unorm,
+        usage: LibWGPU::TextureUsage::TextureBinding | LibWGPU::TextureUsage::CopyDst,
+        label: "crune image texture",
+      )
+      device.queue.write_texture(texture, data, bytes_per_row: pixels.width * 4)
+      {texture, texture.create_view(label: "crune image view")}
+    end
+
+    private def linearized_rgba(data : Bytes) : Bytes
+      linear = data.dup
+      index = 0
+      while index + 3 < linear.size
+        linear[index] = srgb_to_linear_byte(linear[index])
+        linear[index + 1] = srgb_to_linear_byte(linear[index + 1])
+        linear[index + 2] = srgb_to_linear_byte(linear[index + 2])
+        index += 4
+      end
+      linear
+    end
+
+    private def srgb_to_linear_byte(channel : UInt8) : UInt8
+      normalized = channel / 255.0
+      value = normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4
+      (value * 255.0).round.to_u8
+    end
+
+    private def image_vertices(image : ImagePaint) : Array(ImageVertex)
+      rect = image.rect
+      x0 = rect.x.to_f32
+      y0 = rect.y.to_f32
+      x1 = rect.right.to_f32
+      y1 = rect.bottom.to_f32
+      u0 = image.source_x.to_f32
+      v0 = image.source_y.to_f32
+      u1 = (image.source_x + image.source_width).to_f32
+      v1 = (image.source_y + image.source_height).to_f32
+      radius = image.radius.to_f32
+      opacity = image.opacity.to_f32
+      w = rect.width.to_f32
+      h = rect.height.to_f32
+
+      vertices = [] of ImageVertex
+      vertices << ImageVertex.new(x0, y0, u0, v0, x0, y0, w, h, radius, opacity)
+      vertices << ImageVertex.new(x1, y0, u1, v0, x0, y0, w, h, radius, opacity)
+      vertices << ImageVertex.new(x1, y1, u1, v1, x0, y0, w, h, radius, opacity)
+      vertices << ImageVertex.new(x0, y0, u0, v0, x0, y0, w, h, radius, opacity)
+      vertices << ImageVertex.new(x1, y1, u1, v1, x0, y0, w, h, radius, opacity)
+      vertices << ImageVertex.new(x0, y1, u0, v1, x0, y0, w, h, radius, opacity)
+      vertices
     end
 
     private def build_batch(quads : Array(Quad), linearize : Bool) : {Array(GpuVertex), Array(DrawRange)}
