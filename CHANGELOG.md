@@ -1,16 +1,5 @@
 # Changelog
 
-## [Unreleased]
-
-### Changed
-
-- The wgpu renderer now caches image textures in a bounded LRU (64 entries /
-  64 MiB) instead of uploading them every frame, and records quads plus images
-  in a single render pass.
-- The software renderer bulk-fills rounded interiors and only evaluates the SDF
-  near corners/stroked bands, reducing large rounded-card and border cost.
-- See `TODO.md` for deferred performance, platform, and UX follow-ups.
-
 ## [1.2.0] - 2026-12-12
 
 Images, custom drawing, richer text and list behavior, overlays, and desktop
@@ -56,6 +45,11 @@ integration.
 - Performance: opaque software fills use bulk row writes, natural-size images
   use a nearest fast path, cached `VirtualList` rows are re-laid out only when
   created or resized, and empty decoration/paint/overlay hooks skip allocations.
+- The wgpu renderer caches image textures in a bounded LRU (64 entries /
+  64 MiB) instead of uploading them every frame, and records quads plus images
+  in a single render pass.
+- The software renderer bulk-fills rounded interiors and only evaluates the SDF
+  near corners/stroked bands, reducing large rounded-card and border cost.
 - `StyleSnapshot` includes the new text, z-order, and cursor fields only when
   they differ from their defaults.
 - `NodeSnapshot#value` is redacted for secure inputs.
@@ -69,6 +63,8 @@ integration.
   compatible. The main additive behavior changes are that hidden nodes are
   skipped and higher `z_index` siblings paint and hit-test last.
 - With no registered font, text metrics and bitmap rendering are unchanged.
+
+See `TODO.md` for deferred performance, platform, and UX follow-ups.
 
 ## [1.1.0] - 2026-12-11
 
