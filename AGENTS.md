@@ -22,7 +22,7 @@ Keep these boundaries intact:
 Use the repository's development container on this host:
 
 ```sh
-distrobox enter dev -- bash -lc 'cd /home/dontlook/Projects/Crystal/crune && crystal spec'
+distrobox enter dev -- bash -lc 'cd "$PWD" && crystal spec'
 ```
 
 Other useful checks:
